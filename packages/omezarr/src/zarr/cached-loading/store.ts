@@ -3,7 +3,7 @@ import * as zarr from 'zarrita';
 import { FETCH_MESSAGE_TYPE, type FetchResponseMessage, isFetchResponseMessage } from './fetch-data.interface';
 
 const DEFAULT_NUM_WORKERS = 6;
-const DEFAULT_MAX_DATA_CACHE_BYTES = 256 * 2 ** 10; // 256 MB -- aribtrarily chosen at this point
+const DEFAULT_MAX_DATA_CACHE_BYTES = 256 * 2 ** 20; // 256 MB -- aribtrarily chosen at this point
 
 // @TODO implement a much more context-aware cache size limiting mechanism
 const getDataCacheSizeLimit = () => {
