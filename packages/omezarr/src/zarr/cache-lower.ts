@@ -32,11 +32,7 @@ export function decoderFactory(url: string, workerModule: WorkerInit, options?: 
             throw new VisZarrDataError(message);
         }
         const { raw } = await loadZarrArrayFileFromStore(store, arr.path, metadata.zarrVersion, false);
-        const result = await zarr.get(
-            raw,
-            buildQuery(req, axes, level.shape),
-            signal ? { opts: { signal } } : undefined
-        );
+        const result = await zarr.get(raw, buildQuery(req, axes, level.shape), signal ? { signal } : undefined);
         if (typeof result === 'number') {
             throw new Error('oh noes, slice came back all weird');
         }
