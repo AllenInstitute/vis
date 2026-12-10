@@ -1,0 +1,136 @@
+import map from 'lodash/map';
+import * as wgh from 'webgpu-utils';
+import { buildScanPipelines, exclusiveSum } from './prefix-sum';
+const code = /*wgsl */ `
+  // we want to count runs of =value'd elements
+  @group(0) @binding(0)
+  var<storage, read_write> data: array<i32>;
+  @group(0) @binding(1)
+  var<storage, read_write> pred: array<u32>;
+
+  @group(1) @binding(0)
+  var<storage, read_write> results: array<vec2i>; // {value,startIndex}
+
+  @compute @workgroup_size(32)
+  fn mapPredicate(@builtin(global_invocation_id) gid: vec3<u32>)
+      {
+      let predicateResult: bool = gid.x==0 || data[gid.x]!=data[gid.x-1];
+      // 1 on the first element, or if this element is not equal to its predecessor
+      // 0 else
+      pred[gid.x]=u32(predicateResult);
+      // we're gonna do a prefix-sum on these later - so using a full 32bit int is fine here
+  }
+
+  // assuming we've done a exclusive prefix sum
+  @compute @workgroup_size(32)
+  fn compactRunCounts(@builtin(global_invocation_id) gid: vec3<u32>)
+      {
+      let i = gid.x;
+      // we're re-using the name "pred" - but in this case it MUST be the
+      // exclusive-sum of the results of mapPredicate (1s and 0s indicating the predicate result)
+      if(pred[i]!=pred[i+1]){
+          let v = vec2i(data[i],i32(i));
+         results[pred[i]]=v;
+      }
+  }
+
+  `;
+function predPipe(dev: GPUDevice, module: GPUShaderModule, defs: wgh.ShaderDataDefinitions) {
+    const entryPoint = 'mapPredicate';
+    const desc: wgh.PipelineDescriptor = {
+        compute: {
+            entryPoint,
+        },
+    };
+    const layouts = wgh.makeBindGroupLayoutDescriptors(defs, desc);
+    const pipeLayout: GPUPipelineLayout = dev.createPipelineLayout({
+        bindGroupLayouts: map(layouts, (d) => dev.createBindGroupLayout(d)),
+    });
+    const pipeline = dev.createComputePipeline({
+        label: 'mapPredicate pipeline',
+        compute: {
+            module,
+            entryPoint,
+        },
+        layout: pipeLayout,
+    });
+    return pipeline;
+}
+function compactRunStartsPipe(dev: GPUDevice, module: GPUShaderModule, defs: wgh.ShaderDataDefinitions) {
+    const entryPoint = 'compactRunCounts';
+    const desc: wgh.PipelineDescriptor = {
+        compute: {
+            entryPoint,
+        },
+    };
+    const layouts = wgh.makeBindGroupLayoutDescriptors(defs, desc);
+    const pipeLayout: GPUPipelineLayout = dev.createPipelineLayout({
+        bindGroupLayouts: map(layouts, (d) => dev.createBindGroupLayout(d)),
+    });
+    const pipeline = dev.createComputePipeline({
+        label: 'compactRunStarts pipeline',
+        compute: {
+            module,
+            entryPoint,
+        },
+        layout: pipeLayout,
+    });
+    return pipeline;
+}
+
+export function buildRunStartPipeline(dev: GPUDevice) {
+    const module = dev.createShaderModule({ code, label: 'prefix sum scan' });
+
+    const defs = wgh.makeShaderDataDefinitions(code);
+    const pred = predPipe(dev, module, defs);
+    const compact = compactRunStartsPipe(dev, module, defs);
+
+    return {
+        markFirstIndex: { pipe: pred, defs },
+        compactIndexes: { pipe: compact, defs },
+    };
+}
+type Allocator<R, T> = {
+    alloc: (r: R) => T | undefined;
+    free: (t: T) => boolean;
+};
+export function histogramSorted(
+    gpu: {
+        dev: GPUDevice;
+        mem: Allocator<GPUBufferDescriptor, GPUBuffer>;
+        pass: GPUComputePassEncoder;
+        pipelines: ReturnType<typeof buildRunStartPipeline> & ReturnType<typeof buildScanPipelines>;
+    },
+    data: GPUBuffer,
+    results: GPUBuffer
+) {
+    const { dev, mem, pass, pipelines } = gpu;
+    const pred = mem.alloc({ size: data.size, usage: GPUBufferUsage.STORAGE, label: 'predicate results' });
+    const bg0L = pipelines.markFirstIndex.pipe.getBindGroupLayout(0);
+    const bg1L = pipelines.compactIndexes.pipe.getBindGroupLayout(1);
+    const elems = data.size / 4;
+    const wgs = Math.ceil(elems / 32);
+    if (pred) {
+        const bg0 = dev.createBindGroup({
+            layout: bg0L,
+            label: `data and pred bindings`,
+            entries: [
+                { binding: 0, resource: data },
+                { binding: 1, resource: pred },
+            ],
+        });
+        const bg1 = dev.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: results }] });
+        pass.setPipeline(pipelines.markFirstIndex.pipe);
+        pass.setBindGroup(0, bg0);
+        pass.dispatchWorkgroups(wgs);
+        // ok... now do a prefix-sum on the pred buffer! wooo!
+        const trash = exclusiveSum(gpu, { buffer: pred, range: { min: 0, max: elems } });
+        // lets assume we know, in advance, a reasonable guess for the # of categories (bins in the histogram)
+        pass.setPipeline(pipelines.compactIndexes.pipe);
+        pass.setBindGroup(0, bg0);
+        pass.setBindGroup(1, bg1);
+        pass.dispatchWorkgroups(wgs);
+        return [...trash, pred];
+    }
+    return [];
+}
