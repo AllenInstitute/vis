@@ -102,17 +102,10 @@ const code = /* wgsl */ `
               // now store that final sum for the current bit...
               bit_prefix_sums[b]=prefixSum;
 
-              // todo: potential bug: in the original, an override called "WGCOUNT"
-              // is used to prevent some workgroups from doing this next part...
-              // as though the dispatch often fires too many workgroups?
-              // I would like to avoid that idea...
               if(lId==FinalThread){
-                  // todo - dont do this if our whole workgorup is 'inactive'
-                  // however, were that the case, why did we dispatch it?
                   // store our block sum to global memory...
                   let total = prefixSum+bitmask;
                   block_sums[b*wgCount + wgIndex] = total;
-                  // todo do we not need a storagebarrstorageBarrier?
               }
 
               // swap buffers again, to start the next bit... (b)
@@ -127,7 +120,7 @@ const code = /* wgsl */ `
           }
       }
 
-  // and now - the shuffler!
+  // this shader re-orders the input (moves it into output_keys&values), given the indexes computed prior
 
   @compute @workgroup_size(32)
   fn radixReorder(

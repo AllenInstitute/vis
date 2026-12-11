@@ -64,7 +64,6 @@ const code = /*wgsl */ `
       local_sum[lid]=select(0, global_sum[gid], gid >= range.x && gid < range.y);
   }
 
-  /// entrypoints ///
 
   @compute @workgroup_size(32)
   fn exclusiveSum(
