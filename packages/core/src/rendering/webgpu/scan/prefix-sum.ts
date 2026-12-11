@@ -1,5 +1,7 @@
 import { map } from 'lodash-es';
 import * as wgh from 'webgpu-utils';
+import { UtilityMemoryPool } from '../utility-pool';
+
 const code = /*wgsl */ `
   // blelloch block-based prefix sum //
   // with much inspiration from: https://yayo1.com/en/blog/webgpu-prefix-sum/
@@ -180,35 +182,29 @@ fn sum(data){
   free(blockSums);
 }
 */
-// encode commands that perform the exclusive sum on the requested range of the given data, which must be
-// an array of u32 values
-type Allocator<R, T> = {
-    alloc: (r: R) => T | undefined;
-    free: (t: T) => boolean;
-};
+
 export function exclusiveSum(
     gpu: {
         dev: GPUDevice;
-        mem: Allocator<GPUBufferDescriptor, GPUBuffer>;
+        pool: UtilityMemoryPool;
         pass: GPUComputePassEncoder;
         pipelines: ReturnType<typeof buildScanPipelines>;
     },
     data: { buffer: GPUBuffer; range: { min: number; max: number } }
-): Array<GPUBuffer> {
-    const { dev, pass, pipelines, mem } = gpu;
+) {
+    const { dev, pass, pipelines, pool } = gpu;
     const BLOCK = GPUBufferUsage.STORAGE;
     const UNI = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     // how much room do we need for the block sums?
     const { min, max } = data.range;
     const span = max - min;
     const nBlocks = Math.ceil(span / 32);
-    const blockSums = mem.alloc({ size: 4 * nBlocks, usage: BLOCK });
-    const rangeUni = mem.alloc({ size: 8, usage: UNI });
+    const blockSums = pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: BLOCK });
+    const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, 0, new Uint32Array([min, max]).buffer);
     if (!blockSums || !rangeUni) {
         // we failed to get our buffer... die!
         throw new Error('ugh out of memory I guess');
     }
-    dev.queue.writeBuffer(rangeUni, 0, new Uint32Array([min, max]));
     const bgL = pipelines.exclusiveSumBlocks.pipe.getBindGroupLayout(0);
     const bg0 = dev.createBindGroup({
         layout: bgL,
@@ -224,14 +220,12 @@ export function exclusiveSum(
     pass.dispatchWorkgroups(nBlocks);
     // the base case of the recursion is that the thing we just did fit into a single block - in which case, its done!
     if (nBlocks === 1) {
-        return [blockSums, rangeUni];
+        return;
     }
     // now do it again, but on the blockSums
-    const used = exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: nBlocks } }); // mutates blockSums - its now the exclusiveSum of the blocksums
+    exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: nBlocks } }); // mutates blockSums - its now the exclusiveSum of the blocksums
     pass.setPipeline(pipelines.mergeBlocks.pipe);
     pass.setBindGroup(0, bg0);
     pass.dispatchWorkgroups(nBlocks);
-    // note - we cannot free our allocated memory yet - its scheduled for use, but the free would happen first (we have to wait for submit)
-    // also - we cant end the pass - most of the recursive process involves dispatching after the recursive call
-    return [...used, blockSums, rangeUni]; // return all the stuff we allocated
+    pool.releaseQueuedBuffer(blockSums);
 }

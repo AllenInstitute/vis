@@ -1,6 +1,7 @@
 import * as wgh from 'webgpu-utils';
 import { exclusiveSum, type buildScanPipelines } from './prefix-sum';
 import { map } from 'lodash-es';
+import { UtilityMemoryPool } from '../utility-pool';
 
 // so to do the radix sort, this is the general pattern
 // 1. run the radix_sort shader - it builds local_prefix_sums and
@@ -203,17 +204,18 @@ export function buildRadixPipelines(dev: GPUDevice) {
         radixReorder: { pipe: radixReorder, defs },
     };
 }
-type Allocator<R, T> = {
-    alloc: (r: R) => T | undefined;
-    free: (t: T) => boolean;
+
+type DoubleBuffer = {
+    A: { radix: GPUBindGroup; reOrder: GPUBindGroup };
+    B: { radix: GPUBindGroup; reOrder: GPUBindGroup };
 };
 // sort keys and values, by KEYS, ascending on the GPU (of course)
 // note that values may be any 32bit payload - the contents of values are opaque
 export function sortBy(
     gpu: {
         dev: GPUDevice;
-        mem: Allocator<GPUBufferDescriptor, GPUBuffer>;
         pass: GPUComputePassEncoder;
+        pool: UtilityMemoryPool;
         pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
     },
     data: { sortByKeys: GPUBuffer; values: GPUBuffer },
@@ -223,80 +225,101 @@ export function sortBy(
     bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
 ) {
     const { sortByKeys: keys, values } = data;
-    const { dev, mem, pass, pipelines } = gpu;
+    const { dev, pass, pool, pipelines } = gpu;
 
     const elems = keys.size / 4;
     const wgs = Math.ceil(elems / 32);
-    let trash: GPUBuffer[] = [];
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     // intermediate results memory //
     // 4 4-byte elements per work-group!!
-    const blockSums = mem.alloc({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
-    const localPrefixSums = mem.alloc({ size: elems * 4, usage: STORAGE, label: 'local radix prefix sums' });
+    const blockSums = pool.requestQueuedBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
+    const localPrefixSums = pool.requestQueuedBuffer({
+        size: elems * 4,
+        usage: STORAGE,
+        label: 'local radix prefix sums',
+    });
     // we cant quite sort in-place - we use a flipflop double buffer strategy:
-    const tmpKeys = mem.alloc({ size: elems * 4, usage: STORAGE, label: 'alternate keys' });
-    const tmpVals = mem.alloc({ size: elems * 4, usage: STORAGE, label: 'alternate values' });
+    const tmpKeys = pool.requestQueuedBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate keys' });
+    const tmpVals = pool.requestQueuedBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate values' });
 
     // die if we're out of memory
     if (!tmpKeys || !tmpVals || !blockSums || !localPrefixSums) {
-        return { trash: [] };
+        return;
     }
 
-    const dblBuffer = {
-        A: { keys: keys, values: values },
-        B: { keys: tmpKeys!, values: tmpVals! },
+    const bg0L_reorder = pipelines.radixReorder.pipe.getBindGroupLayout(0);
+    const bg0L = pipelines.radixBlocks.pipe.getBindGroupLayout(0);
+    const bg1L = pipelines.radixReorder.pipe.getBindGroupLayout(1);
+
+    // we use a double-buffer to swap between even/odd pairs of buffer bindings
+    // and because there are two passes (radix block sums and reordering) and their bindings are incompatible
+    // we make this big looking mess:
+    const dblBuffer: DoubleBuffer = {
+        A: {
+            radix: dev.createBindGroup({
+                layout: bg0L,
+                label: 'radix sort bindings',
+                entries: [
+                    { binding: 0, resource: keys },
+                    { binding: 1, resource: localPrefixSums },
+                    { binding: 2, resource: blockSums },
+                ],
+            }),
+            reOrder: dev.createBindGroup({
+                layout: bg0L_reorder,
+                label: 'radix sort bindings',
+                entries: [
+                    { binding: 0, resource: keys },
+                    { binding: 1, resource: localPrefixSums },
+                    { binding: 2, resource: blockSums },
+                    { binding: 3, resource: tmpKeys },
+                    { binding: 4, resource: values },
+                    { binding: 5, resource: tmpVals },
+                ],
+            }),
+        },
+        // swap keys/vals with tmpKeys/tmpVals
+        B: {
+            radix: dev.createBindGroup({
+                layout: bg0L,
+                label: 'radix sort bindings',
+                entries: [
+                    { binding: 0, resource: tmpKeys },
+                    { binding: 1, resource: localPrefixSums },
+                    { binding: 2, resource: blockSums },
+                ],
+            }),
+            reOrder: dev.createBindGroup({
+                layout: bg0L_reorder,
+                label: 'radix sort bindings',
+                entries: [
+                    { binding: 0, resource: tmpKeys },
+                    { binding: 1, resource: localPrefixSums },
+                    { binding: 2, resource: blockSums },
+                    { binding: 3, resource: keys },
+                    { binding: 4, resource: tmpVals },
+                    { binding: 5, resource: values },
+                ],
+            }),
+        },
     };
     const swap = () => {
-        // return {
-        //   A: dblBuffer.B,
-        //   B: dblBuffer.A,
-        // }
         const tmp = dblBuffer.A;
         dblBuffer.A = dblBuffer.B;
         dblBuffer.B = tmp;
     };
-    const bg0L_reorder = pipelines.radixReorder.pipe.getBindGroupLayout(0);
-    const bg0L = pipelines.radixBlocks.pipe.getBindGroupLayout(0);
-    const bg1L = pipelines.radixReorder.pipe.getBindGroupLayout(1);
-    // safe to trash our tmp-result buffers - all possible pass-counts
+
+    // all possible pass-counts
     // end with the final data in the original buffers:
-    trash.push(blockSums, localPrefixSums, tmpKeys, tmpVals);
     // we handle 2 bits at a time:
     for (var bit = 0; bit < bitCount; bit += 2) {
-        // the re-order bindings are a superset of the radix-sort bindings
-        // so we can(?) use a single bindgroup that is compatible with both - nice!
-        // do note that the values beneath dblBuffer.{A/B} swap every pass
-        // so a new bindgroup per pass (well.. ok technically we could get away with swapping entire bg0s...)
-        // but this is fine too.
-        const bg0 = dev.createBindGroup({
-            layout: bg0L,
-            label: 'radix sort bindings',
-            entries: [
-                { binding: 0, resource: dblBuffer.A.keys },
-                { binding: 1, resource: localPrefixSums },
-                { binding: 2, resource: blockSums },
-                // { binding: 3, resource: dblBuffer.B.keys },
-                // { binding: 4, resource: dblBuffer.A.values },
-                // { binding: 5, resource: dblBuffer.B.values },
-            ],
-        });
-        const bg0_reOrder = dev.createBindGroup({
-            layout: bg0L_reorder,
-            label: 'radix sort bindings',
-            entries: [
-                { binding: 0, resource: dblBuffer.A.keys },
-                { binding: 1, resource: localPrefixSums },
-                { binding: 2, resource: blockSums },
-                { binding: 3, resource: dblBuffer.B.keys },
-                { binding: 4, resource: dblBuffer.A.values },
-                { binding: 5, resource: dblBuffer.B.values },
-            ],
-        });
         // we also need a uniform buffer - for the bitcount
-        const uni = mem.alloc({ size: 4, usage: U, label: `uniform (bitcount)=${bit}` })!;
-        dev.queue.writeBuffer(uni, 0, new Uint32Array([bit]));
-        trash.push(uni);
+        const uni = pool.requestReadonlyBuffer(
+            { size: 4, usage: U, label: `uniform (bitcount)=${bit}` },
+            0,
+            new Uint32Array([bit]).buffer
+        )!;
         const bg1 = dev.createBindGroup({
             layout: bg1L,
             label: 'bitcount uniform bindgroup',
@@ -304,23 +327,23 @@ export function sortBy(
         });
         // radix block sums!
         pass.setPipeline(pipelines.radixBlocks.pipe);
-        pass.setBindGroup(0, bg0);
+        pass.setBindGroup(0, dblBuffer.A.radix);
         pass.setBindGroup(1, bg1);
         pass.dispatchWorkgroups(wgs);
+
         // now - prefix-sum-ify those block-sums!
-        // if (wgs > 1) {
-        const yuk = exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: wgs * 4 } });
-        // might be better to do this: except we cant if it actually would free the stuff..
-        // yuk.map(t => mem.free(t));
-        trash.push(...yuk);
-        // }
+        exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: wgs * 4 } });
+
         // the block-sums now tell each element where it belongs - put it there!
         pass.setPipeline(pipelines.radixReorder.pipe);
-        pass.setBindGroup(0, bg0_reOrder);
+        pass.setBindGroup(0, dblBuffer.A.reOrder);
         pass.setBindGroup(1, bg1);
         pass.dispatchWorkgroups(wgs);
         swap();
-        // dblBuffer = swap();
     }
-    return { trash, blockSums, localPrefixSums, tmpKeys, tmpVals };
+    pass.end();
+    pool.releaseQueuedBuffer(tmpKeys);
+    pool.releaseQueuedBuffer(tmpVals);
+    pool.releaseQueuedBuffer(blockSums);
+    pool.releaseQueuedBuffer(localPrefixSums);
 }

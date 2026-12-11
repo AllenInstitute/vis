@@ -1,6 +1,7 @@
 import map from 'lodash/map';
 import * as wgh from 'webgpu-utils';
 import { buildScanPipelines, exclusiveSum } from './prefix-sum';
+import { UtilityMemoryPool } from '../utility-pool';
 const code = /*wgsl */ `
   // we want to count runs of =value'd elements
   @group(0) @binding(0)
@@ -90,22 +91,23 @@ export function buildRunStartPipeline(dev: GPUDevice) {
         compactIndexes: { pipe: compact, defs },
     };
 }
-type Allocator<R, T> = {
-    alloc: (r: R) => T | undefined;
-    free: (t: T) => boolean;
-};
+
 export function histogramSorted(
     gpu: {
         dev: GPUDevice;
-        mem: Allocator<GPUBufferDescriptor, GPUBuffer>;
+        pool: UtilityMemoryPool;
         pass: GPUComputePassEncoder;
         pipelines: ReturnType<typeof buildRunStartPipeline> & ReturnType<typeof buildScanPipelines>;
     },
     data: GPUBuffer,
     results: GPUBuffer
 ) {
-    const { dev, mem, pass, pipelines } = gpu;
-    const pred = mem.alloc({ size: data.size, usage: GPUBufferUsage.STORAGE, label: 'predicate results' });
+    const { dev, pool, pass, pipelines } = gpu;
+    const pred = pool.requestQueuedBuffer({
+        size: data.size,
+        usage: GPUBufferUsage.STORAGE,
+        label: 'predicate results',
+    });
     const bg0L = pipelines.markFirstIndex.pipe.getBindGroupLayout(0);
     const bg1L = pipelines.compactIndexes.pipe.getBindGroupLayout(1);
     const elems = data.size / 4;
@@ -124,13 +126,12 @@ export function histogramSorted(
         pass.setBindGroup(0, bg0);
         pass.dispatchWorkgroups(wgs);
         // ok... now do a prefix-sum on the pred buffer! wooo!
-        const trash = exclusiveSum(gpu, { buffer: pred, range: { min: 0, max: elems } });
+        exclusiveSum(gpu, { buffer: pred, range: { min: 0, max: elems } });
         // lets assume we know, in advance, a reasonable guess for the # of categories (bins in the histogram)
         pass.setPipeline(pipelines.compactIndexes.pipe);
         pass.setBindGroup(0, bg0);
         pass.setBindGroup(1, bg1);
         pass.dispatchWorkgroups(wgs);
-        return [...trash, pred];
+        pool.releaseQueuedBuffer(pred);
     }
-    return [];
 }
