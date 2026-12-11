@@ -1,7 +1,7 @@
 import * as wgh from 'webgpu-utils';
 import { exclusiveSum, type buildScanPipelines } from './prefix-sum';
 import { map } from 'lodash-es';
-import { UtilityMemoryPool } from '../utility-pool';
+import { type UtilityMemoryPool } from '../utility-pool';
 
 // so to do the radix sort, this is the general pattern
 // 1. run the radix_sort shader - it builds local_prefix_sums and

@@ -66,6 +66,7 @@ export interface GpuBufferPool {
     release(buffer: GPUBuffer): boolean;
     // mark all memory as reclaimed, regardless of caller's remembering to call release individually.
     reclaimAll(): void;
+    destroyAll(): void;
 }
 
 export class SingleQueueMemoryPool implements UtilityMemoryPool {
@@ -76,6 +77,15 @@ export class SingleQueueMemoryPool implements UtilityMemoryPool {
         readonly pool: GpuBufferPool
     ) {
         this.codec = new TextDecoder();
+        this.cachedSmallBuffers = {};
+    }
+    // only safe to call after referenced memory has been submitted()!
+    reclaimAll() {
+        // does not invalidate the small-buffer cache..
+        this.pool.reclaimAll();
+    }
+    destroy() {
+        this.pool.destroyAll();
         this.cachedSmallBuffers = {};
     }
     requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined {
@@ -191,7 +201,7 @@ export class BasicBufferPool implements GpuBufferPool {
             pool.reclaimAll();
         }
     }
-    destroy() {
+    destroyAll() {
         this.reclaimAll();
         for (const pool of values(this.pools)) {
             pool.destroy();

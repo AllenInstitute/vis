@@ -1,0 +1,94 @@
+import {
+    sortBy,
+    firstIndexesOfDistinctValues,
+    buildRadixPipelines,
+    buildScanPipelines,
+    SingleQueueMemoryPool,
+    BasicBufferPool,
+    buildRunStartPipeline,
+} from '@alleninstitute/vis-core';
+import flatMap from 'lodash-es/flatMap';
+export async function init() {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) {
+        throw new Error('no webgpu');
+    }
+    // const canTimestamp = adapter.features.has('timestamp-query');
+    const WG_SIZE = 64;
+
+    const device = await adapter?.requestDevice({
+        requiredLimits: {
+            maxComputeInvocationsPerWorkgroup: WG_SIZE,
+            maxComputeWorkgroupSizeX: WG_SIZE,
+        },
+        requiredFeatures: [],
+    });
+    if (!device) {
+        throw new Error('no webgpu');
+    }
+
+    return (n: number) => setupDemo(device, n);
+}
+
+// make (very fake) data that expresses the connectedness of cells to brain regions
+function makeFakeData(dev: GPUDevice, nRows: number, cellTypes: number[], brainRegions: number[]) {
+    const pickRandom = (arr: number[]) => arr[Math.round(Math.random() * arr.length)] ?? arr[0];
+    // the fact that this data is a bit nonsense doesnt really matter...
+    const region = new Uint32Array(nRows);
+    const type = new Uint32Array(nRows);
+    const str = new Float32Array(nRows);
+    for (let i = 0; i < nRows; i++) {
+        region[i] = pickRandom(brainRegions);
+        type[i] = pickRandom(cellTypes);
+        str[i] = Math.random();
+    }
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    // ok but we want it on the gpu - put it there now
+    const gpuRegion = dev.createBuffer({ size: nRows * 4, usage });
+    const gpuType = dev.createBuffer({ size: nRows * 4, usage });
+    const gpuStrength = dev.createBuffer({ size: nRows * 4, usage });
+    dev.queue.writeBuffer(gpuRegion, 0, region);
+    dev.queue.writeBuffer(gpuType, 0, type);
+    dev.queue.writeBuffer(gpuStrength, 0, str);
+    return { cpu: { region, type, str }, gpu: { region: gpuRegion, type: gpuType, str: gpuStrength } };
+}
+
+export async function setupDemo(dev: GPUDevice, nRows: number) {
+    // the goal of this computation is to show that we can compute a 2D histogram
+    // on the gpu
+    // step one - make up some fake data -
+    const cellTypes = [0, 1, 2, 3, 4];
+    const brainRegions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const { cpu, gpu } = makeFakeData(dev, nRows, cellTypes, brainRegions);
+    // step two - sort that data!
+    const pipelines = { ...buildRadixPipelines(dev), ...buildScanPipelines(dev), ...buildRunStartPipeline(dev) };
+    const basic = new BasicBufferPool(dev);
+    const pool = new SingleQueueMemoryPool(dev, basic);
+    const enc = dev.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    // we know that we can sort by type with only 4 bits, because types go from 0..4 (5 distinct)
+    // the sorts are in-place!
+    sortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu.type, values: gpu.str }, 4);
+
+    // step three - do the histogram counts thingy
+    const groupStarts = dev.createBuffer({
+        size: cellTypes.length * 8,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    // we do have to write bs values... in case a certain type had no entries...
+    dev.queue.writeBuffer(groupStarts, 0, new Uint32Array(flatMap(cellTypes, (c) => [-1, -1])));
+    firstIndexesOfDistinctValues({ dev, pipelines, pass, pool }, gpu.type, groupStarts);
+    // to complete the histogram - we have to get async, because we really want to
+    // get the ranges out of the buffer we just created
+    pass.end();
+    dev.queue.submit([enc.finish()]);
+    // all the memory that we had to allocate transiently is now free-able...
+    pool.reclaimAll();
+    await dev.queue.onSubmittedWorkDone(); // todo - not necessary?
+    await groupStarts.mapAsync(GPUMapMode.READ);
+    const starts = new Uint32Array(cellTypes.length * 2);
+    starts.set(new Uint32Array(groupStarts.getMappedRange())); // copy out
+    groupStarts.unmap();
+
+    // step 4 - aggregate the strength's of each histogram group
+}

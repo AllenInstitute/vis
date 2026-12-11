@@ -1,7 +1,7 @@
-import map from 'lodash/map';
 import * as wgh from 'webgpu-utils';
 import { buildScanPipelines, exclusiveSum } from './prefix-sum';
-import { UtilityMemoryPool } from '../utility-pool';
+import { type UtilityMemoryPool } from '../utility-pool';
+import { map } from 'lodash-es';
 const code = /*wgsl */ `
   // we want to count runs of =value'd elements
   @group(0) @binding(0)

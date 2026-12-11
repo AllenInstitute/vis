@@ -1,6 +1,6 @@
 import { map } from 'lodash-es';
 import * as wgh from 'webgpu-utils';
-import { UtilityMemoryPool } from '../utility-pool';
+import { type UtilityMemoryPool } from '../utility-pool';
 
 const code = /*wgsl */ `
   // blelloch block-based prefix sum //
