@@ -200,7 +200,7 @@ export function exclusiveSum(
     const span = max - min;
     const nBlocks = Math.ceil(span / 32);
     const blockSums = pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: BLOCK });
-    const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, 0, new Uint32Array([min, max]).buffer);
+    const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
     if (!blockSums || !rangeUni) {
         // we failed to get our buffer... die!
         throw new Error('ugh out of memory I guess');

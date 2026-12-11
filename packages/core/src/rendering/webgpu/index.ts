@@ -44,3 +44,11 @@ export {
     vertexFormatInfo,
     vertexInput,
 } from './shaders';
+
+// prefix scanning, first_indexes, and radix_sorting
+export { buildRunStartPipeline, firstIndexesOfDistinctValues } from './scan/counts';
+export { buildScanPipelines, exclusiveSum } from './scan/prefix-sum';
+export { buildRadixPipelines, sortBy } from './scan/radix-sort';
+
+// memory pool utils
+export { BasicBufferPool, type GpuBufferPool, SingleQueueMemoryPool, type UtilityMemoryPool } from './utility-pool';

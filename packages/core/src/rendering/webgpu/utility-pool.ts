@@ -1,5 +1,7 @@
 /// an interface that helps with a common pattern we see in memory use for webgpu ///
 
+import { uniqueId, values } from 'lodash-es';
+
 // pseudocode!
 /*
 pass = encoder.beginPass()
@@ -53,21 +55,147 @@ export interface UtilityMemoryPool {
     releaseQueuedBuffer(buffer: IntermediateGPUBuffer): void;
     // request a 'write-once, read many' buffer - best for small uniform values, written once per frame.
     // cannot be 'released' because that would result in a new write, were it to be re-used this frame.
-    requestReadonlyBuffer(
-        desc: GPUBufferDescriptor,
-        bufferOffset: number,
-        data: ArrayBuffer,
-        dataOffset?: number,
-        size?: number
-    ): ReadonlyGPUBuffer | undefined;
+    requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined;
 }
 
 export interface GpuBufferPool {
     // try to fulfill the requested buffer, using pooled resources
     request(desc: GPUBufferDescriptor): GPUBuffer | undefined;
     // release a buffer back to the pool, for immediate re-use. note that the released memory will NOT be destroyed - meaning it is
-    // not an immediate error if this is called before commands referencing pooled memory are submitted.
+    // not an immediate error if release is called before commands referencing pooled memory are submitted.
     release(buffer: GPUBuffer): boolean;
     // mark all memory as reclaimed, regardless of caller's remembering to call release individually.
     reclaimAll(): void;
+}
+
+export class SingleQueueMemoryPool implements UtilityMemoryPool {
+    private cachedSmallBuffers: Record<string, ReadonlyGPUBuffer>;
+    private codec: TextDecoder;
+    constructor(
+        readonly dev: GPUDevice,
+        readonly pool: GpuBufferPool
+    ) {
+        this.codec = new TextDecoder();
+        this.cachedSmallBuffers = {};
+    }
+    requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined {
+        const buffer = this.pool.request(desc);
+        if (!buffer) return undefined;
+
+        return buffer as IntermediateGPUBuffer; // the lie is the point - this is not to be checked at runtime!
+    }
+    releaseQueuedBuffer(buffer: IntermediateGPUBuffer): void {
+        this.pool.release(buffer);
+    }
+    requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined {
+        // convert the contents of the buffer to write to the gpu to a string (so we can cache it easy), but only if the contents are pretty short
+        const hash = data.byteLength < 256 ? `${poolKey(desc)}|${this.codec.decode(data)}` : undefined;
+        const cached = hash !== undefined ? this.cachedSmallBuffers[hash] : undefined;
+
+        if (cached) {
+            return cached;
+        }
+        const buffer = this.pool.request(desc);
+        if (!buffer) return undefined;
+        if (hash) {
+            this.cachedSmallBuffers[hash] = buffer as ReadonlyGPUBuffer;
+        }
+        this.dev.queue.writeBuffer(buffer, 0, data);
+        return buffer as ReadonlyGPUBuffer; // the lie is the point - this is not to be checked at runtime!
+    }
+}
+
+// these are private utilities for our very simple buffer pool //
+
+function poolKey(desc: { size: number; usage: number }) {
+    const { size, usage } = desc;
+    return `${size}|${usage}`;
+}
+function makePool(device: GPUDevice, size: number, usage: number) {
+    const available = new Set<GPUBuffer>();
+    const outstanding = new Set<GPUBuffer>();
+    return {
+        requestBuffer: (label: string = '') => {
+            if (available.size > 0) {
+                for (const buf of available) {
+                    available.delete(buf);
+                    outstanding.add(buf);
+                    return buf;
+                }
+            }
+            const b = device.createBuffer({ size, usage, label: uniqueId('pooled_') + label });
+            outstanding.add(b);
+            return b;
+        },
+        release: (b: GPUBuffer) => {
+            if (outstanding.has(b)) {
+                outstanding.delete(b);
+                available.add(b);
+                return true;
+            }
+            return false;
+        },
+        reclaimAll: () => {
+            for (const b of outstanding) {
+                available.add(b);
+            }
+            outstanding.clear();
+        },
+        destroy() {
+            for (const a of available) {
+                a.destroy();
+            }
+            for (const o of outstanding) {
+                o.destroy();
+            }
+            available.clear();
+            outstanding.clear();
+        },
+    };
+}
+// a super basic pool for buffers
+export class BasicBufferPool implements GpuBufferPool {
+    private pools: Record<string, ReturnType<typeof makePool>>;
+    private outstanding: Map<GPUBuffer, string>;
+    constructor(readonly device: GPUDevice) {
+        this.pools = {};
+        this.outstanding = new Map();
+    }
+    private getOrCreatePool(desc: GPUBufferDescriptor) {
+        const bucketedSize = Math.max(16, 2 ** Math.ceil(Math.log2(desc.size)));
+        const key = poolKey({ ...desc, size: bucketedSize });
+        if (!this.pools[key]) {
+            this.pools[key] = makePool(this.device, bucketedSize, desc.usage);
+        }
+        return this.pools[key]!;
+    }
+
+    request(desc: GPUBufferDescriptor): GPUBuffer | undefined {
+        const pool = this.getOrCreatePool(desc);
+        const key = poolKey(desc);
+        const buffer = pool.requestBuffer();
+        if (buffer) {
+            this.outstanding.set(buffer, key);
+        }
+        return buffer;
+    }
+    release(buffer: GPUBuffer): boolean {
+        const poolKey = this.outstanding.get(buffer);
+        if (!poolKey || !this.pools[poolKey]) {
+            return false;
+        }
+        return this.pools[poolKey]!.release(buffer);
+    }
+    reclaimAll(): void {
+        for (const pool of values(this.pools)) {
+            pool.reclaimAll();
+        }
+    }
+    destroy() {
+        this.reclaimAll();
+        for (const pool of values(this.pools)) {
+            pool.destroy();
+        }
+        this.pools = {};
+    }
 }

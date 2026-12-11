@@ -92,42 +92,44 @@ export function buildRunStartPipeline(dev: GPUDevice) {
     };
 }
 
-export function histogramSorted(
+export function firstIndexesOfDistinctValues(
     gpu: {
         dev: GPUDevice;
         pool: UtilityMemoryPool;
         pass: GPUComputePassEncoder;
         pipelines: ReturnType<typeof buildRunStartPipeline> & ReturnType<typeof buildScanPipelines>;
     },
-    data: GPUBuffer,
-    results: GPUBuffer
+    // the sorted data, we want to know where each run of identical values starts (by zero based index)
+    sortedData: GPUBuffer,
+    // a buffer that will be mutated to contain 2 elements per input element - formatted as pairs of [key,first_index_of_key]
+    distinctValueIndexPairs: GPUBuffer
 ) {
     const { dev, pool, pass, pipelines } = gpu;
     const pred = pool.requestQueuedBuffer({
-        size: data.size,
+        size: sortedData.size,
         usage: GPUBufferUsage.STORAGE,
         label: 'predicate results',
     });
     const bg0L = pipelines.markFirstIndex.pipe.getBindGroupLayout(0);
     const bg1L = pipelines.compactIndexes.pipe.getBindGroupLayout(1);
-    const elems = data.size / 4;
+    const elems = sortedData.size / 4;
     const wgs = Math.ceil(elems / 32);
     if (pred) {
         const bg0 = dev.createBindGroup({
             layout: bg0L,
             label: `data and pred bindings`,
             entries: [
-                { binding: 0, resource: data },
+                { binding: 0, resource: sortedData },
                 { binding: 1, resource: pred },
             ],
         });
-        const bg1 = dev.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: results }] });
+        const bg1 = dev.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: distinctValueIndexPairs }] });
         pass.setPipeline(pipelines.markFirstIndex.pipe);
         pass.setBindGroup(0, bg0);
         pass.dispatchWorkgroups(wgs);
-        // ok... now do a prefix-sum on the pred buffer! wooo!
+        // ok... now do a prefix-sum on the predicate buffer! wooo!
         exclusiveSum(gpu, { buffer: pred, range: { min: 0, max: elems } });
-        // lets assume we know, in advance, a reasonable guess for the # of categories (bins in the histogram)
+        // now -
         pass.setPipeline(pipelines.compactIndexes.pipe);
         pass.setBindGroup(0, bg0);
         pass.setBindGroup(1, bg1);

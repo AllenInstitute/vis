@@ -7,8 +7,8 @@ import { UtilityMemoryPool } from '../utility-pool';
 // 1. run the radix_sort shader - it builds local_prefix_sums and
 // block sums
 // 2. run the "real" prefix_sum pipeline on the produced block_sums
-// 3. run the re-order pipeline - the updated (prefix-summified) block_sums
-// is the new order thingy
+// 3. run the re-order pipeline - the updated (prefix-summed) block_sums
+// is used to determine the new order of the original input
 // do this for every 2-bits in the bit_count... (eg 32bits --> 16 passes of the above 3 steps)
 
 const code = /* wgsl */ `
@@ -219,7 +219,7 @@ export function sortBy(
         pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
     },
     data: { sortByKeys: GPUBuffer; values: GPUBuffer },
-    // pass the smallest number of bits that KNOW the values in the keys fit within
+    // pass the smallest number of bits that you *KNOW* the values in the keys fit within
     // note that this has nothing to do with how the keys are PACKED, which must always be in 32bit values
     // it simply controls how early to stop the radix-ing process
     bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
@@ -317,7 +317,6 @@ export function sortBy(
         // we also need a uniform buffer - for the bitcount
         const uni = pool.requestReadonlyBuffer(
             { size: 4, usage: U, label: `uniform (bitcount)=${bit}` },
-            0,
             new Uint32Array([bit]).buffer
         )!;
         const bg1 = dev.createBindGroup({
