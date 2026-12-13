@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
-import { init, setupDemo } from './demo';
+import { useCallback, useEffect } from 'react';
+import { init } from './demo';
 
-let runner: undefined | ((n: number) => Promise<void>);
+let runner: undefined | ((n: number) => Promise<Record<number, number>>);
 
-export function Demo() {
+export function Aggregate() {
     useEffect(() => {
         init().then((r) => (runner = r));
     }, []);
 
     const clickme = useCallback(() => {
         if (runner) {
-            runner(400000);
+            runner(40000).then((c) => {
+                console.log(c);
+            });
         }
     }, []);
 
@@ -29,5 +31,9 @@ export function Demo() {
     //     }
     // };
 
-    return <div></div>;
+    return (
+        <div>
+            <button onClick={clickme}>click me</button>
+        </div>
+    );
 }

@@ -340,7 +340,7 @@ export function sortBy(
         pass.dispatchWorkgroups(wgs);
         swap();
     }
-    pass.end();
+    // pass.end();
     pool.releaseQueuedBuffer(tmpKeys);
     pool.releaseQueuedBuffer(tmpVals);
     pool.releaseQueuedBuffer(blockSums);

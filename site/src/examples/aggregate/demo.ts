@@ -1,5 +1,5 @@
 import {
-    sortBy,
+    sortBy as gpuSortBy,
     firstIndexesOfDistinctValues,
     buildRadixPipelines,
     buildScanPipelines,
@@ -7,7 +7,10 @@ import {
     BasicBufferPool,
     buildRunStartPipeline,
 } from '@alleninstitute/vis-core';
+
+import { sortBy } from 'lodash-es';
 import flatMap from 'lodash-es/flatMap';
+import reduce from 'lodash-es/reduce';
 export async function init() {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) {
@@ -53,7 +56,7 @@ function makeFakeData(dev: GPUDevice, nRows: number, cellTypes: number[], brainR
     return { cpu: { region, type, str }, gpu: { region: gpuRegion, type: gpuType, str: gpuStrength } };
 }
 
-export async function setupDemo(dev: GPUDevice, nRows: number) {
+export async function setupDemo(dev: GPUDevice, nRows: number): Promise<Record<number, number>> {
     // the goal of this computation is to show that we can compute a 2D histogram
     // on the gpu
     // step one - make up some fake data -
@@ -68,12 +71,16 @@ export async function setupDemo(dev: GPUDevice, nRows: number) {
     const pass = enc.beginComputePass();
     // we know that we can sort by type with only 4 bits, because types go from 0..4 (5 distinct)
     // the sorts are in-place!
-    sortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu.type, values: gpu.str }, 4);
+    gpuSortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu.type, values: gpu.str }, 4);
 
     // step three - do the histogram counts thingy
     const groupStarts = dev.createBuffer({
         size: cellTypes.length * 8,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    const readableGroups = dev.createBuffer({
+        size: cellTypes.length * 8,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
     // we do have to write bs values... in case a certain type had no entries...
     dev.queue.writeBuffer(groupStarts, 0, new Uint32Array(flatMap(cellTypes, (c) => [-1, -1])));
@@ -81,14 +88,32 @@ export async function setupDemo(dev: GPUDevice, nRows: number) {
     // to complete the histogram - we have to get async, because we really want to
     // get the ranges out of the buffer we just created
     pass.end();
+    enc.copyBufferToBuffer(groupStarts, readableGroups);
     dev.queue.submit([enc.finish()]);
     // all the memory that we had to allocate transiently is now free-able...
     pool.reclaimAll();
     await dev.queue.onSubmittedWorkDone(); // todo - not necessary?
-    await groupStarts.mapAsync(GPUMapMode.READ);
+    await readableGroups.mapAsync(GPUMapMode.READ);
     const starts = new Uint32Array(cellTypes.length * 2);
-    starts.set(new Uint32Array(groupStarts.getMappedRange())); // copy out
+    starts.set(new Uint32Array(readableGroups.getMappedRange())); // copy out
     groupStarts.unmap();
-
+    const groupCounts = startsToCounts(starts, nRows);
     // step 4 - aggregate the strength's of each histogram group
+    return groupCounts;
+}
+
+function startsToCounts(starts: Uint32Array<ArrayBuffer>, total: number) {
+    // group starts are sorted... so the indexes must already be sorted!
+    const groups: Array<{ key: number; index: number; count: number }> = [];
+    for (let i = 0; i < starts.length; i += 2) {
+        const [key, index] = [starts[i], starts[i + 1]];
+        if (index >= 0) {
+            groups.push({ key, index, count: -1 });
+        }
+    }
+    for (let i = 1; i < groups.length; i++) {
+        groups[i - 1].count = groups[i].index - groups[i - 1].index;
+    }
+    groups[groups.length - 1].count = total - groups[groups.length - 1].index;
+    return reduce(groups, (acc, cur) => ({ ...acc, [cur.key]: cur.count }), {} as Record<number, number>);
 }
