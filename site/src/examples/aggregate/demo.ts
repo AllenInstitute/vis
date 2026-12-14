@@ -40,7 +40,7 @@ export async function init(nRows: number) {
 // make (very fake) data that expresses the connectedness of cells to brain regions
 function makeFakeData(dev: GPUDevice, nRows: number, cellTypes: number[], brainRegions: number[]) {
     const pickRandom = (arr: number[]) => arr[Math.round(Math.random() * arr.length)] ?? arr[0];
-    // the fact that this data is a bit nonsense doesnt really matter...
+    // the fact that this data is a bit nonsense does not really matter...
     const region = new Uint32Array(nRows);
     const type = new Uint32Array(nRows);
     const str = new Float32Array(nRows);
@@ -76,27 +76,27 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         sum: buildSumPipeline(dev, 'f32'),
     };
 
-    async function runDemo(): Promise<Array<GroupInfo>> {
+    async function runDemo(dim: 'type' | 'region'): Promise<Array<GroupInfo>> {
         const basic = new BasicBufferPool(dev);
         const pool = new SingleQueueMemoryPool(dev, basic);
         let enc = dev.createCommandEncoder();
         let pass = enc.beginComputePass();
         // we know that we can sort by type with only 4 bits, because types go from 0..4 (5 distinct)
         // the sorts are in-place!
-        gpuSortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu.type, values: gpu.str }, 4);
-
+        gpuSortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu[dim], values: gpu.str }, dim === 'type' ? 4 : 8);
+        const options = dim === 'type' ? cellTypes : brainRegions;
         // step three - do the histogram counts thingy
         const groupStarts = dev.createBuffer({
-            size: cellTypes.length * 8,
+            size: options.length * 8,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
         });
         const readableGroups = dev.createBuffer({
-            size: cellTypes.length * 8,
+            size: options.length * 8,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         });
         // we do have to write bs values... in case a certain type had no entries...
-        dev.queue.writeBuffer(groupStarts, 0, new Uint32Array(flatMap(cellTypes, (c) => [-1, -1])));
-        firstIndexesOfDistinctValues({ dev, pipelines, pass, pool }, gpu.type, groupStarts);
+        dev.queue.writeBuffer(groupStarts, 0, new Uint32Array(flatMap(options, (c) => [-1, -1])));
+        firstIndexesOfDistinctValues({ dev, pipelines, pass, pool }, gpu[dim], groupStarts);
         // to complete the histogram - we have to get async, because we really want to
         // get the ranges out of the buffer we just created
         pass.end();
@@ -106,7 +106,7 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         pool.reclaimAll();
         await dev.queue.onSubmittedWorkDone(); // todo - not necessary?
         await readableGroups.mapAsync(GPUMapMode.READ);
-        const starts = new Uint32Array(cellTypes.length * 2);
+        const starts = new Uint32Array(options.length * 2);
         starts.set(new Uint32Array(readableGroups.getMappedRange())); // copy out
         groupStarts.unmap();
         const groupCounts = startsToCounts(starts, nRows);
