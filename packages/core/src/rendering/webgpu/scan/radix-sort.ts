@@ -34,12 +34,11 @@ const code = /* wgsl */ `
   @group(0) @binding(5)
   var<storage, read_write> output_values: array<u32>;
 
-  struct Uniforms {
-      currentBit: u32,
-  };
+  @group(0) @binding(6)
+  var<uniform> range: vec2u;
 
   @group(1) @binding(0)
-  var<uniform> unis: Uniforms;
+  var<uniform> currentBit: u32;
   // first question - why do we have both block_sums and local_prefix_sums ?
   // are those not the same thing?
   // usually "local" things are workgroup scoped.. thats another curiosity...
@@ -56,11 +55,11 @@ const code = /* wgsl */ `
       ){
           let wgIndex = wgId.x;// + (wgId.y*wgDim.z); // todo - this would make much more sense if we just did flat values?
           let wId = wgIndex * WGSize;
-          let gId = wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
+          let gId = range.x + wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
           let wgCount = wgDim.x*wgDim.y*wgDim.z;
           // now the fun part:
-          let elem = select(0,input[gId],gId <=arrayLength(&input));
-          let bits: u32 = (elem >> unis.currentBit) & 0x3; // 0x3 == ...00011 , so 0 throug 4 in binary...
+          let elem = select(0,input[gId],gId <=range.y);
+          let bits: u32 = (elem >> currentBit) & 0x3; // 0x3 == ...00011 , so 0 throug 4 in binary...
 
           var bit_prefix_sums = array<u32,4>(0,0,0,0); // this is the "4-way" part?
 
@@ -116,7 +115,7 @@ const code = /* wgsl */ `
           }
 
           // finally -
-          if(gId < arrayLength(&input)){
+          if(gId < range.y){
               local_prefix_sums[gId]=bit_prefix_sums[bits];
           }
       }
@@ -131,9 +130,9 @@ const code = /* wgsl */ `
       ){
       let wgIndex = wgId.x;// + (wgId.y*wgDim.z); // todo - this would make much more sense if we just did flat values?
       let wId = wgIndex * WGSize;
-      let gId = wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
+      let gId = range.x + wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
       let wgCount = wgDim.x*wgDim.y*wgDim.z;
-      if(gId >= arrayLength(&input)){
+      if(gId >= range.y){
           return;
       }
       let k = input[gId];
@@ -141,7 +140,7 @@ const code = /* wgsl */ `
       let local_prefix = local_prefix_sums[gId];
 
       // where does it go?
-      let bits = (k>>unis.currentBit)&0x3;
+      let bits = (k>>currentBit)&0x3;
       let pId = bits*wgCount + wgIndex;
       let pos = block_sums[pId] + local_prefix;
 
@@ -218,19 +217,24 @@ export function sortBy(
         pool: UtilityMemoryPool;
         pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
     },
-    data: { sortByKeys: GPUBuffer; values: GPUBuffer },
+    data: { sortByKeys: GPUBuffer; values: GPUBuffer; range: { min: number; max: number } },
     // pass the smallest number of bits that you *KNOW* the values in the keys fit within
     // note that this has nothing to do with how the keys are PACKED, which must always be in 32bit values
     // it simply controls how early to stop the radix-ing process
     bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
 ) {
-    const { sortByKeys: keys, values } = data;
+    const { sortByKeys: keys, values, range } = data;
     const { dev, pass, pool, pipelines } = gpu;
 
     const elems = keys.size / 4;
     const wgs = Math.ceil(elems / 32);
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
+
+    const sortRange = pool.requestReadonlyBuffer(
+        { size: 8, usage: U, label: `uniform sort range` },
+        new Uint32Array([range.min, range.max]).buffer
+    )!;
     // intermediate results memory //
     // 4 4-byte elements per work-group!!
     const blockSums = pool.requestQueuedBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
@@ -264,6 +268,7 @@ export function sortBy(
                     { binding: 0, resource: keys },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
+                    { binding: 6, resource: sortRange },
                 ],
             }),
             reOrder: dev.createBindGroup({
@@ -276,6 +281,7 @@ export function sortBy(
                     { binding: 3, resource: tmpKeys },
                     { binding: 4, resource: values },
                     { binding: 5, resource: tmpVals },
+                    { binding: 6, resource: sortRange },
                 ],
             }),
         },
@@ -288,6 +294,7 @@ export function sortBy(
                     { binding: 0, resource: tmpKeys },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
+                    { binding: 6, resource: sortRange },
                 ],
             }),
             reOrder: dev.createBindGroup({
@@ -300,6 +307,7 @@ export function sortBy(
                     { binding: 3, resource: keys },
                     { binding: 4, resource: tmpVals },
                     { binding: 5, resource: values },
+                    { binding: 6, resource: sortRange },
                 ],
             }),
         },

@@ -83,7 +83,11 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         let pass = enc.beginComputePass();
         // we know that we can sort by type with only 4 bits, because types go from 0..4 (5 distinct)
         // the sorts are in-place!
-        gpuSortBy({ dev, pipelines, pass, pool }, { sortByKeys: gpu[dim], values: gpu.str }, dim === 'type' ? 4 : 8);
+        gpuSortBy(
+            { dev, pipelines, pass, pool },
+            { sortByKeys: gpu[dim], values: gpu.str, range: { min: 0, max: nRows } },
+            dim === 'type' ? 4 : 8
+        );
         const options = dim === 'type' ? cellTypes : brainRegions;
         // step three - do the histogram counts thingy
         const groupStarts = dev.createBuffer({
@@ -104,7 +108,6 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         dev.queue.submit([enc.finish()]);
         // all the memory that we had to allocate transiently is now free-able...
         pool.reclaimAll();
-        await dev.queue.onSubmittedWorkDone(); // todo - not necessary?
         await readableGroups.mapAsync(GPUMapMode.READ);
         const starts = new Uint32Array(options.length * 2);
         starts.set(new Uint32Array(readableGroups.getMappedRange())); // copy out
@@ -134,7 +137,6 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         }
         // submit again, as we must read from the gpu...
         dev.queue.submit([enc.finish()]);
-        await dev.queue.onSubmittedWorkDone(); // todo - not necessary?
 
         await allSums.mapAsync(GPUMapMode.READ);
         const groupSumValues = new Float32Array(groupSums.length);

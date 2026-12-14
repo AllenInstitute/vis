@@ -80,7 +80,7 @@ export function buildSumPipeline(dev: GPUDevice, type: 'u32' | 'f32' | 'i32') {
         },
         layout: pipeLayout,
     });
-    return { pipeline, defs };
+    return { pipe: pipeline, defs };
 }
 
 // ugh this is very annoying!
@@ -141,8 +141,8 @@ export function sumRange(
     data: { buffer: GPUBuffer; range: { min: number; max: number } }
 ) {
     const { dev, pass, pipelines, pool } = gpu;
-    const layout = pipelines.computeSum.pipeline.getBindGroupLayout(0);
-    pass.setPipeline(pipelines.computeSum.pipeline);
+    const layout = pipelines.computeSum.pipe.getBindGroupLayout(0);
+    pass.setPipeline(pipelines.computeSum.pipe);
     // recursive - each pass decreases the input size by a factor of 32
     // so even a massive buffer wont result in much recursion depth.
     return sumRangeHelper({ dev, pass, pool, layout }, data, 0);
