@@ -102,9 +102,10 @@ export class SingleQueueMemoryPool implements UtilityMemoryPool {
         const hash = data.byteLength < 256 ? `${poolKey(desc)}|${this.codec.decode(data)}` : undefined;
         const cached = hash !== undefined ? this.cachedSmallBuffers[hash] : undefined;
 
-        if (cached) {
-            return cached;
-        }
+        // TODO - this did not work at all!
+        // if (cached) {
+        //     return cached;
+        // }
         const buffer = this.pool.request(desc);
         if (!buffer) return undefined;
         if (hash) {

@@ -48,6 +48,7 @@ export {
 // prefix scanning, first_indexes, and radix_sorting
 export { buildRunStartPipeline, firstIndexesOfDistinctValues } from './scan/counts';
 export { buildScanPipelines, exclusiveSum } from './scan/prefix-sum';
+export { buildSumPipeline, sumRange } from './scan/sum';
 export { buildRadixPipelines, sortBy } from './scan/radix-sort';
 
 // memory pool utils
