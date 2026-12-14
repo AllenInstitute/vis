@@ -40,6 +40,71 @@ are memory that is NOT about "the thing" but is about the act of dispatching gpu
 type IntermediateGPUBuffer = GPUBuffer & { _TAG: 'intermediate' };
 type ReadonlyGPUBuffer = GPUBuffer & { _TAG: 'readonly' };
 
+// hmmm
+type CacheEntry<T> = { item: T | undefined; tree: RadixTreeCache<T> };
+type RadixTreeCache<T> = Record<number, CacheEntry<T>>;
+const CACHE_LIMIT = 1000;
+class Cache<K, T> {
+    private cache: RadixTreeCache<T>;
+    private cachedCount: number;
+    constructor(readonly getDigit: (k: K, digit: number) => number | null) {
+        this.cache = {};
+        this.cachedCount = 0;
+    }
+    get(k: K): T | undefined {
+        let i = 0;
+        let v = this.getDigit(k, 0);
+        if (v === null) return undefined;
+        let level = this.cache;
+        for (i = 0; i < 16; i++) {
+            const next = this.getDigit(k, i + 1);
+            const sub = level[v];
+            if (sub) {
+                if (next === null) {
+                    return sub.item;
+                }
+                level = sub.tree;
+                v = next;
+            } else {
+                return undefined;
+            }
+        }
+        return undefined;
+    }
+    add(k: K, t: T) {
+        let level = this.cache;
+        if (this.cachedCount > CACHE_LIMIT) {
+            return false;
+        }
+        let i = 0;
+        let v = this.getDigit(k, 0);
+        if (v == null) {
+            // if the first digit is null, we cant cache it...
+            return false;
+        }
+        for (i; i < 16; i++) {
+            const next = this.getDigit(k, i + 1);
+            if (next === null) {
+                // stop here
+                const cur = level[v];
+                level[v] = { ...cur, item: t, tree: { ...cur?.tree } };
+                this.cachedCount += 1;
+                return true;
+            } else {
+                // mutate level, which is an alias of this.cache (or some subtree of that)
+                let cur = level[v];
+                if (!cur) {
+                    level[v] = { item: undefined, tree: {} };
+                    cur = level[v];
+                }
+                v = next;
+                level = cur.tree;
+            }
+        }
+        return false; // dug too deep - stop now.
+    }
+}
+// function add<T>(getDigit: (t:T,i:number)=>number, cache:RadixTreeCache<T>, item:T):
 /**
 A pool of buffer memory, with a specific interface to support a common 'happy-path' pattern
 we observe often in multipass compute workloads. A pool like this is best used with a single
@@ -70,23 +135,25 @@ export interface GpuBufferPool {
 }
 
 export class SingleQueueMemoryPool implements UtilityMemoryPool {
-    private cachedSmallBuffers: Record<string, ReadonlyGPUBuffer>;
-    private codec: TextDecoder;
+    private cachedSmallBuffers: Cache<Uint32Array, ReadonlyGPUBuffer>;
     constructor(
         readonly dev: GPUDevice,
         readonly pool: GpuBufferPool
     ) {
-        this.codec = new TextDecoder();
-        this.cachedSmallBuffers = {};
+        this.cachedSmallBuffers = new Cache<Uint32Array, ReadonlyGPUBuffer>(
+            (contents: Uint32Array, i: number) => contents[i] ?? null
+        );
     }
     // only safe to call after referenced memory has been submitted()!
     reclaimAll() {
-        // does not invalidate the small-buffer cache..
+        this.cachedSmallBuffers = new Cache<Uint32Array, ReadonlyGPUBuffer>(
+            (contents: Uint32Array, i: number) => contents[i] ?? null
+        );
         this.pool.reclaimAll();
     }
     destroy() {
+        this.pool.reclaimAll();
         this.pool.destroyAll();
-        this.cachedSmallBuffers = {};
     }
     requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined {
         const buffer = this.pool.request(desc);
@@ -99,17 +166,17 @@ export class SingleQueueMemoryPool implements UtilityMemoryPool {
     }
     requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined {
         // convert the contents of the buffer to write to the gpu to a string (so we can cache it easy), but only if the contents are pretty short
-        const hash = data.byteLength < 256 ? `${poolKey(desc)}|${this.codec.decode(data)}` : undefined;
-        const cached = hash !== undefined ? this.cachedSmallBuffers[hash] : undefined;
-
         // TODO - this did not work at all!
-        // if (cached) {
-        //     return cached;
-        // }
+        const key = data.byteLength < 16 * 4 ? new Uint32Array(data) : undefined;
+        if (key) {
+            const cached = this.cachedSmallBuffers.get(key);
+            if (cached) return cached;
+        }
+
         const buffer = this.pool.request(desc);
         if (!buffer) return undefined;
-        if (hash) {
-            this.cachedSmallBuffers[hash] = buffer as ReadonlyGPUBuffer;
+        if (key) {
+            this.cachedSmallBuffers.add(key, buffer as ReadonlyGPUBuffer);
         }
         this.dev.queue.writeBuffer(buffer, 0, data);
         return buffer as ReadonlyGPUBuffer; // the lie is the point - this is not to be checked at runtime!
