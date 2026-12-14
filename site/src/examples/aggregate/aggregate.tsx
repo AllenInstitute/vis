@@ -1,35 +1,22 @@
 import { useCallback, useEffect } from 'react';
-import { init } from './demo';
+import { init, type GroupInfo } from './demo';
 
-let runner: undefined | ((n: number) => Promise<Record<number, number>>);
+let runner: undefined | (() => Promise<Array<GroupInfo>>);
 
 export function Aggregate() {
     useEffect(() => {
-        init().then((r) => (runner = r));
+        init(400000).then((r) => (runner = r));
     }, []);
 
     const clickme = useCallback(() => {
         if (runner) {
-            runner(40000).then((c) => {
+            const begin = performance.now();
+            runner().then((c) => {
+                console.log('full (with promise overhead) task time (ms): ', performance.now() - begin);
                 console.log(c);
             });
         }
     }, []);
-
-    // const handleSubmit = (e: ChangeEvent<unknown>) => {
-    //     // Prevent the browser from reloading the page
-    //     e.preventDefault();
-    //     if ('postContent' in e.target && typeof e.target.postContent === 'object' && e.target.postContent !== null) {
-    //         const { postContent } = e.target;
-    //         if ('value' in postContent) {
-    //             const { value } = postContent;
-    //             if (typeof value === 'string') {
-    //                 const newValue = JSON.parse(value);
-    //                 setParams(newValue);
-    //             }
-    //         }
-    //     }
-    // };
 
     return (
         <div>

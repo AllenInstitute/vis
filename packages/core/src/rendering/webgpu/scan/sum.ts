@@ -106,7 +106,7 @@ function sumRangeHelper(
     const blockSums =
         nBlocks === 1
             ? pool.requestQueuedBuffer({ size: 4, usage: ANSWER })
-            : pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: ANSWER });
+            : pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: BLOCK });
     const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
     if (!rangeUni || !blockSums) {
         throw new Error('yup we are out of memory');
