@@ -11,18 +11,10 @@ export function Aggregate() {
     const [byRegion, setByRegion] = useState<GroupInfo[]>([]);
     const clickme = useCallback(() => {
         if (runner) {
-            const begin = performance.now();
             runner('type').then((c) => {
-                console.log('full (with promise overhead) task time (ms): ', performance.now() - begin);
-                // console.log(c);
                 setByType(c);
             });
             runner('region').then((c) => {
-                console.log(
-                    '(groupby brain region) full (with promise overhead) task time (ms): ',
-                    performance.now() - begin
-                );
-                // console.log(c);
                 setByRegion(c);
             });
         }
