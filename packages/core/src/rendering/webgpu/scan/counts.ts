@@ -8,28 +8,33 @@ const code = /*wgsl */ `
   var<storage, read_write> data: array<i32>;
   @group(0) @binding(1)
   var<storage, read_write> pred: array<u32>;
+  @group(0) @binding(2)
+  var<uniform> range: vec2u;
 
   @group(1) @binding(0)
   var<storage, read_write> results: array<vec2i>; // {value,startIndex}
 
   @compute @workgroup_size(32)
-  fn mapPredicate(@builtin(global_invocation_id) gid: vec3<u32>)
+  fn mapPredicate(@builtin(global_invocation_id) gIndex: vec3<u32>)
       {
-      let predicateResult: bool = gid.x==0 || data[gid.x]!=data[gid.x-1];
-      // 1 on the first element, or if this element is not equal to its predecessor
-      // 0 else
-      pred[gid.x]=u32(predicateResult);
-      // we're gonna do a prefix-sum on these later - so using a full 32bit int is fine here
+      let gid = gIndex.x + range.x;
+      if(gid<range.y){
+          let predicateResult: bool = gid==range.x || data[gid]!=data[gid-1];
+          // 1 on the first element, or if this element is not equal to its predecessor
+          // 0 else
+          pred[gid]=u32(predicateResult);
+          // we're gonna do a prefix-sum on these later - so using a full 32bit int is fine here
+      }
   }
 
   // assuming we've done a exclusive prefix sum
   @compute @workgroup_size(32)
-  fn compactRunCounts(@builtin(global_invocation_id) gid: vec3<u32>)
+  fn compactRunCounts(@builtin(global_invocation_id) gIndex: vec3<u32>)
       {
-      let i = gid.x;
+      let i = range.x+gIndex.x;
       // we're re-using the name "pred" - but in this case it MUST be the
       // exclusive-sum of the results of mapPredicate (1s and 0s indicating the predicate result)
-      if(pred[i]!=pred[i+1]){
+      if(i < range.y && pred[i]!=pred[i+1]){
           let v = vec2i(data[i],i32(i));
          results[pred[i]]=v;
       }
@@ -101,6 +106,7 @@ export function firstIndexesOfDistinctValues(
     },
     // the sorted data, we want to know where each run of identical values starts (by zero based index)
     sortedData: GPUBuffer,
+    range: { min: number; max: number },
     // a buffer that will be mutated to contain 2 elements per input element - formatted as pairs of [key,first_index_of_key]
     distinctValueIndexPairs: GPUBuffer
 ) {
@@ -110,17 +116,26 @@ export function firstIndexesOfDistinctValues(
         usage: GPUBufferUsage.STORAGE,
         label: 'predicate results',
     });
+    const rangeUni = pool.requestReadonlyBuffer(
+        {
+            size: 8,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            label: 'range uni for first-index-counting',
+        },
+        new Uint32Array([range.min, range.max]).buffer
+    );
     const bg0L = pipelines.markFirstIndex.pipe.getBindGroupLayout(0);
     const bg1L = pipelines.compactIndexes.pipe.getBindGroupLayout(1);
     const elems = sortedData.size / 4;
     const wgs = Math.ceil(elems / 32);
-    if (pred) {
+    if (pred && rangeUni) {
         const bg0 = dev.createBindGroup({
             layout: bg0L,
             label: `data and pred bindings`,
             entries: [
                 { binding: 0, resource: sortedData },
                 { binding: 1, resource: pred },
+                { binding: 2, resource: rangeUni },
             ],
         });
         const bg1 = dev.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: distinctValueIndexPairs }] });
@@ -128,7 +143,7 @@ export function firstIndexesOfDistinctValues(
         pass.setBindGroup(0, bg0);
         pass.dispatchWorkgroups(wgs);
         // ok... now do a prefix-sum on the predicate buffer! wooo!
-        exclusiveSum(gpu, { buffer: pred, range: { min: 0, max: elems } });
+        exclusiveSum(gpu, { buffer: pred, range });
         // now -
         pass.setPipeline(pipelines.compactIndexes.pipe);
         pass.setBindGroup(0, bg0);

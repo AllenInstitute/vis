@@ -100,7 +100,7 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         });
         // we do have to write bs values... in case a certain type had no entries...
         dev.queue.writeBuffer(groupStarts, 0, new Uint32Array(flatMap(options, (c) => [-1, -1])));
-        firstIndexesOfDistinctValues({ dev, pipelines, pass, pool }, gpu[dim], groupStarts);
+        firstIndexesOfDistinctValues({ dev, pipelines, pass, pool }, gpu[dim], { min: 0, max: nRows }, groupStarts);
         // to complete the histogram - we have to get async, because we really want to
         // get the ranges out of the buffer we just created
         pass.end();
