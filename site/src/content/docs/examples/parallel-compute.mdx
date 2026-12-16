@@ -1,0 +1,23 @@
+---
+title: Sorting & Aggregation
+tableOfContents: false
+---
+
+<h1>Basic Parallel Compute</h1>
+This library provides a small toolbox for classic parallel compute problems, including: * Prefix-Sum (exclusive) *
+ReOrder * Radix Sort * Histograms * Aggregation
+<br />
+Prefix sum is a classic - its implemented here using a portable compute-shader based approach (Blelloch's). Its not as
+fast as Decoupled look-back, but then again, it doesn't require subgroups, which are not broadly supported at the time
+of this writing. From Prefix-Sum, we build an implementation of 4-way parallel radix sort, which unlocks the tasks that
+motivated this feature: Histograms and Aggregation. To take a histogram, we sort by the groupBy column - for example
+imagine a column of cell-types, and another column of gene-expression for a particular gene. sorting cell types BY cell
+types creates contiguous regions of values, making it easy to count (in parallel) how many cells have each specific cell
+type. From there, we can (again, on the GPU) take the sum of each group individually, by sorting the gene-expression
+data by cell type, and using the group counts (and starting index) to limit the range of the parallel summation.
+
+The following demo is not the most impressive visually, but its making a lot of complex parallel computation fairly painless. We initially create a (completely fake, uniformly random) dataset of 1 million "cells", each with a random cell-type, brain-region, and gene-expression value. we then compute histograms of the gene-expression value, grouping by cell-type and then (separately) by brain region. After the computation completes, the results are rendered onto the page. Initial benchmarking shows sub-millisecond CPU overhead, and around 6 - 10ms time spent on the GPU - feel free to verify on your hardware via your favorite performance profiling tools.
+
+import { Aggregate } from '../../../examples/aggregate/aggregate.tsx';
+
+<Aggregate client:only="react" />
