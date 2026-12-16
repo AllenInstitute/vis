@@ -1,7 +1,6 @@
 import map from 'lodash-es/map';
 import * as wgh from 'webgpu-utils';
 import { type UtilityMemoryPool } from '../utility-pool';
-import flip from 'lodash-es/flip';
 
 // plain old sum - basically just the upsweep portion of prefix-sum
 function makeSumShader(type: 'f32' | 'u32' | 'i32', WGSIZE: number) {

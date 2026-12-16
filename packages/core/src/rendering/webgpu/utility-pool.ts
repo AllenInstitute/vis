@@ -1,8 +1,6 @@
-/// an interface that helps with a common pattern we see in memory use for webgpu ///
-
 import { uniqueId, values } from 'lodash-es';
 
-// pseudocode!
+// pseudocode for a pattern I am seeing often:
 /*
 pass = encoder.beginPass()
 for(thing in whatever) {
@@ -50,24 +48,54 @@ to release memory for re-use, because you can reason about the order in which un
 will be referenced in the commands you encode.
 */
 export interface UtilityMemoryPool {
-    // request an "intermediate" buffer - dont try to write it from the cpu with writebuffer
-    // this buffer can be released and then re-used safely.
+    /**
+    request a buffer from the pool matching (or exceeding) the given @param desc.
+    the buffers returned from this method should only be written to via a queued draw/dispatch -
+    DO not use dev.queue.writeBuffer on a buffer returned via requestQueuedBuffer.
+    */
     requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined;
-    // release an intermediate buffer, so that it may be re-used within the current queue of work
+    /**
+    release a buffer that was requested from this pool via requestQueuedBuffer. doing so marks the buffer
+    as available for re-use. The ONLY thing making this re-use "safe" is is that all reads/writes are queued, and so the
+    order of those writes is easy to reason about.
+    */
     releaseQueuedBuffer(buffer: IntermediateGPUBuffer): void;
     // request a 'write-once, read many' buffer - best for small uniform values, written once per frame.
     // cannot be 'released' because that would result in a new write, were it to be re-used this frame.
+
+    /**
+    request a buffer from the queue, with an initial value to write.
+    @param data the contents to write to the requested buffer
+    @param the description of the buffer to request
+    note that there is no mechanism by which to release this buffer for re-use. because its intended use is
+    to be written to via dev.queue.writeBuffer(), it becomes impossible to safely re-use these buffers.
+    */
     requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined;
 }
-
+/**
+a very basic webGPU buffer pool. buffers may be requested and subsequently released back to the pool.
+it is entirely up to the user to ensure that memory released back to the pool is actually safe to re-use.
+*/
 export interface GpuBufferPool {
-    // try to fulfill the requested buffer, using pooled resources
+    /**
+     * @returns a buffer matching the given description. note that the size of the requested buffer may exceed the requested size, but it will not be less. return undefined if the request cannot be fulfilled.
+     */
     request(desc: GPUBufferDescriptor): GPUBuffer | undefined;
-    // release a buffer back to the pool, for immediate re-use. note that the released memory will NOT be destroyed - meaning it is
-    // not an immediate error if release is called before commands referencing pooled memory are submitted.
+    /**
+     * release a buffer back to the pool, for immediate re-use. note that the released memory will NOT be destroyed, but rather marked as safe for re-use in response to a request.
+     */
     release(buffer: GPUBuffer): boolean;
-    // mark all memory as reclaimed, regardless of caller's remembering to call release individually.
+    /**
+     * mark all previously loaned buffers from this pool as free for re-use.
+     * its common to call this function after submitting a commandBuffer of commands that use the memory from this pool,
+     * as that is when its always safe to re-use memory (in that writes to such memory cannot sneak in prior to the submitted commands).
+     * this method can also be used as an "arena allocator" pattern - simply hand out buffers, never return them individually - just call reclaimAll
+     * just after you submit the commands that use this pool's buffers.
+     */
     reclaimAll(): void;
+    /**
+     * reclaim and destroy all memory in the pool.
+     */
     destroyAll(): void;
 }
 
