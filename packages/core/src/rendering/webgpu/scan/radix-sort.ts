@@ -208,8 +208,15 @@ type DoubleBuffer = {
     A: { radix: GPUBindGroup; reOrder: GPUBindGroup };
     B: { radix: GPUBindGroup; reOrder: GPUBindGroup };
 };
-// sort keys and values, by KEYS, ascending on the GPU (of course)
-// note that values may be any 32bit payload - the contents of values are opaque
+/**
+ * sorts both data.sortByKeys and data.values by the values in sortByKeys, ascending, in-place
+ *
+ * @param pass an open compute pass, on which all work will be encoded. pass will remain open when this function finishes.
+ * @param range the first and last (exclusive) index of the region of the data to be sorted
+ * @param bitCount the number of bits needed to encode the values in sortByKeys - using a lower number than needed will result in incorrect results.
+ * @param sortByKeys the "keys" by which to sort
+ * @param values an array of values, each associated with a key - sorted according to their associated key
+ */
 export function sortBy(
     gpu: {
         dev: GPUDevice;

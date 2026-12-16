@@ -10,11 +10,8 @@ import {
     sumRange,
 } from '@alleninstitute/vis-core';
 
-import { map, sortBy } from 'lodash-es';
-import delay from 'lodash-es/delay';
+import { map } from 'lodash-es';
 import flatMap from 'lodash-es/flatMap';
-import keys from 'lodash-es/keys';
-import reduce from 'lodash-es/reduce';
 export async function init(nRows: number) {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) {

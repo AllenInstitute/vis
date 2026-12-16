@@ -130,7 +130,12 @@ function sumRangeHelper(
     pool.releaseQueuedBuffer(blockSums);
     return answer;
 }
-
+/**
+@param pass an open compute pass on which work will be recorded. the pass will remain open after this call returns.
+@param buffer the data to compute the sum of
+@param range -the min and max (exclusive) indexes of the buffer over which to sum
+@returns a buffer allocated from the pool, containing a single 32bit float, equal to the sum of buffer[range.min.. range.max]
+*/
 export function sumRange(
     gpu: {
         dev: GPUDevice;

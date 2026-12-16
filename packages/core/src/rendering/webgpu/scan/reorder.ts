@@ -57,7 +57,16 @@ export function buildReOrderPipeline(dev: GPUDevice) {
     return { pipe: pipeline, defs };
 }
 
-// a (slightly) helpful wrapper for this very simple task:
+/**
+* moves every value to the location given by index. for example, values[indexes[i]] moves to sortedOutValues[i].
+* the intention is to sort a set of indexes, and use those to apply that sorting order to some other buffer without having to re-sort by the same data.
+@param pass the open compute pass on which work will be recorded. pass remains open after this call returns.
+@param indexes the target indexes of the values in @param values
+@param values the values to re-order
+@param sortedValuesOut the result buffer.
+@param range the min and max (exclusive) index of the OUTPUT buffer to produce results for - note that a value written to an i within the @param range may be sourced from somewhere outside that range.
+
+*/
 export function reOrderByIndex(
     gpu: {
         dev: GPUDevice;

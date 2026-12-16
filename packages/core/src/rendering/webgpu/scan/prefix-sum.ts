@@ -183,6 +183,15 @@ fn sum(data){
 }
 */
 
+/**
+ * computes the exclusive sum of the given buffer, eg.
+ * buffer = [3,1,5,7] produces the resulting buffer:
+ * result = [0,3,4,9] - every result[i] is the sum of all values of buffer[0..i-1]
+ * this is a building block for a number of useful parallel algorithms, including sorting, counting, and compaction
+ * @param pass an open compute pass on which all work will be recorded. it will remain open upon the return of this function.
+ * @param buffer - the input buffer of values to sum. note that the values will be mutated in place to become the result buffer.
+ * @param range - the min index and max index (exclusive) over which to apply the algorithm
+ */
 export function exclusiveSum(
     gpu: {
         dev: GPUDevice;
