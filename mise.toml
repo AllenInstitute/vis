@@ -1,0 +1,4 @@
+# Node and pnpm versions are read from package.json (devEngines.runtime and
+# packageManager), so that file stays the single source of truth.
+[settings]
+idiomatic_version_file_enable_tools = ["node", "pnpm"]

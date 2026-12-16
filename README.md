@@ -36,9 +36,16 @@ See the CONTRIBUTING.md file for more information on how to contribute to the pr
 
 ## Installation for Development
 
-This project uses [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io/). We use [Volta](https://volta.sh/) to manage the versions of each. If you're not using Volta, check the "volta" key in the root `package.json` for the Node and pnpm versions we're using when developing.
+This project uses [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io/). [mise](https://mise.jdx.dev) reads the Node and pnpm versions pinned in `package.json` (`devEngines.runtime` and `packageManager`) via the repo's `mise.toml`, so the right versions are selected for you when you `cd` into the repo. To set mise up on macOS:
 
-Volta has experimental support for pnpm, so [follow the steps on their docs](https://docs.volta.sh/advanced/pnpm) to get it enabled.
+```bash
+curl -fsSL https://mise.run | sh
+echo 'eval "$(~/.local/bin/mise activate zsh)"' >> "${ZDOTDIR:-$HOME}/.zshrc"
+```
+
+See [Installing mise](https://mise.jdx.dev/installing-mise.html) for other platforms and shells. Coding agents run in a non-interactive shell that never runs `mise activate`. If you use one, set up mise's hook in your user-level agent settings (for Claude Code, `~/.claude/settings.json`) as described in [Coding agents](https://mise.jdx.dev/agents.html).
+
+Then run `mise install` in the repo.
 
 ## Using the Libraries
 
