@@ -1,6 +1,6 @@
 import { map } from 'lodash-es';
 import * as wgh from 'webgpu-utils';
-import { type UtilityMemoryPool } from '../utility-pool';
+import type { BufferHandle, ManagedCommandEncoder } from '../managed-encoder';
 
 const code = /*wgsl */ `
   // blelloch block-based prefix sum //
@@ -192,30 +192,29 @@ fn sum(data){
  * @param buffer - the input buffer of values to sum. note that the values will be mutated in place to become the result buffer.
  * @param range - the min index and max index (exclusive) over which to apply the algorithm
  */
-export function exclusiveSum(
+export function exclusiveSum<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        pool: UtilityMemoryPool;
-        pass: GPUComputePassEncoder;
+        enc: ManagedCommandEncoder<T>;
         pipelines: ReturnType<typeof buildScanPipelines>;
     },
-    data: { buffer: GPUBuffer; range: { min: number; max: number } }
+    data: { buffer: GPUBuffer | BufferHandle<T>; range: { min: number; max: number } }
 ) {
-    const { dev, pass, pipelines, pool } = gpu;
+    const { dev, enc, pipelines } = gpu;
     const BLOCK = GPUBufferUsage.STORAGE;
     const UNI = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     // how much room do we need for the block sums?
     const { min, max } = data.range;
     const span = max - min;
     const nBlocks = Math.ceil(span / 32);
-    const blockSums = pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: BLOCK });
-    const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
+    const blockSums = enc.getBuffer({ size: 4 * nBlocks, usage: BLOCK });
+    const rangeUni = enc.getBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
     if (!blockSums || !rangeUni) {
         // we failed to get our buffer... die!
         throw new Error('ugh out of memory I guess');
     }
     const bgL = pipelines.exclusiveSumBlocks.pipe.getBindGroupLayout(0);
-    const bg0 = dev.createBindGroup({
+    const bg0 = enc.createBindGroup({
         layout: bgL,
         label: `exclusive sum ${min}->${max}`,
         entries: [
@@ -224,17 +223,33 @@ export function exclusiveSum(
             { binding: 2, resource: rangeUni },
         ],
     });
-    pass.setPipeline(pipelines.exclusiveSumBlocks.pipe);
-    pass.setBindGroup(0, bg0);
-    pass.dispatchWorkgroups(nBlocks);
+    enc.enqueue({
+        kind: 'computePass',
+        commands: [
+            { cmd: 'setPipeline', params: [pipelines.exclusiveSumBlocks.pipe] },
+            { cmd: 'setBindGroup', params: [0, bg0] },
+            { cmd: 'dispatchWorkgroups', params: [nBlocks] },
+        ],
+    });
+    // pass.setPipeline(pipelines.exclusiveSumBlocks.pipe);
+    // pass.setBindGroup(0, bg0);
+    // pass.dispatchWorkgroups(nBlocks);
     // the base case of the recursion is that the thing we just did fit into a single block - in which case, its done!
     if (nBlocks === 1) {
         return;
     }
     // now do it again, but on the blockSums
     exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: nBlocks } }); // mutates blockSums - its now the exclusiveSum of the blocksums
-    pass.setPipeline(pipelines.mergeBlocks.pipe);
-    pass.setBindGroup(0, bg0);
-    pass.dispatchWorkgroups(nBlocks);
-    pool.releaseQueuedBuffer(blockSums);
+    enc.enqueue({
+        kind: 'computePass',
+        commands: [
+            { cmd: 'setPipeline', params: [pipelines.mergeBlocks.pipe] },
+            { cmd: 'setBindGroup', params: [0, bg0] },
+            { cmd: 'dispatchWorkgroups', params: [nBlocks] },
+        ],
+    });
+    // pass.setPipeline(pipelines.mergeBlocks.pipe);
+    // pass.setBindGroup(0, bg0);
+    // pass.dispatchWorkgroups(nBlocks);
+    // pool.releaseQueuedBuffer(blockSums);
 }

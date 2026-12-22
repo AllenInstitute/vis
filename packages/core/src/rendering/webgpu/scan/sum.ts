@@ -1,6 +1,6 @@
 import map from 'lodash-es/map';
 import * as wgh from 'webgpu-utils';
-import { type UtilityMemoryPool } from '../utility-pool';
+import type { BufferHandle, ManagedCommandEncoder } from '../managed-encoder';
 
 // plain old sum - basically just the upsweep portion of prefix-sum
 function makeSumShader(type: 'f32' | 'u32' | 'i32', WGSIZE: number) {
@@ -83,18 +83,18 @@ export function buildSumPipeline(dev: GPUDevice, type: 'u32' | 'f32' | 'i32') {
 }
 
 // ugh this is very annoying!
-function sumRangeHelper(
+function sumRangeHelper<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        pool: UtilityMemoryPool;
-        pass: GPUComputePassEncoder;
+        enc: ManagedCommandEncoder<T>;
         layout: GPUBindGroupLayout;
+        pipeline: GPUComputePipeline;
     },
-    data: { buffer: GPUBuffer; range: { min: number; max: number } },
+    data: { buffer: GPUBuffer | BufferHandle<T>; range: { min: number; max: number } },
     depth: number
-): GPUBuffer {
+): BufferHandle<T> {
     // assume the pipeline has been set already!
-    const { dev, pass, layout, pool } = gpu;
+    const { dev, enc, layout, pipeline } = gpu;
     const BLOCK = GPUBufferUsage.STORAGE;
     const ANSWER = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
     const UNI = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
@@ -103,14 +103,12 @@ function sumRangeHelper(
     const span = max - min;
     const nBlocks = Math.ceil(span / 32);
     const blockSums =
-        nBlocks === 1
-            ? pool.requestQueuedBuffer({ size: 4, usage: ANSWER })
-            : pool.requestQueuedBuffer({ size: 4 * nBlocks, usage: BLOCK });
-    const rangeUni = pool.requestReadonlyBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
+        nBlocks === 1 ? enc.getBuffer({ size: 4, usage: ANSWER }) : enc.getBuffer({ size: 4 * nBlocks, usage: BLOCK });
+    const rangeUni = enc.getBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
     if (!rangeUni || !blockSums) {
         throw new Error('yup we are out of memory');
     }
-    const bg0 = dev.createBindGroup({
+    const bg0 = enc.createBindGroup({
         layout,
         label: `sum ${min}->${max}`,
         entries: [
@@ -119,15 +117,21 @@ function sumRangeHelper(
             { binding: 2, resource: rangeUni },
         ],
     });
-    pass.setBindGroup(0, bg0);
-    pass.dispatchWorkgroups(nBlocks);
+    enc.enqueue({
+        kind: 'computePass',
+        commands: [
+            { cmd: 'setPipeline', params: [pipeline] },
+            { cmd: 'setBindGroup', params: [0, bg0] },
+            { cmd: 'dispatchWorkgroups', params: [nBlocks] },
+        ],
+    });
+    // pass.setBindGroup(0, bg0);
+    // pass.dispatchWorkgroups(nBlocks);
     if (nBlocks == 1) {
         return blockSums;
     }
     // yay recursion!
-    const answer = sumRangeHelper(gpu, { buffer: blockSums, range: { min: 0, max: nBlocks } }, depth + 1);
-    pool.releaseQueuedBuffer(blockSums);
-    return answer;
+    return sumRangeHelper(gpu, { buffer: blockSums, range: { min: 0, max: nBlocks } }, depth + 1);
 }
 /**
 @param pass an open compute pass on which work will be recorded. the pass will remain open after this call returns.
@@ -135,19 +139,18 @@ function sumRangeHelper(
 @param range -the min and max (exclusive) indexes of the buffer over which to sum
 @returns a buffer allocated from the pool, containing a single 32bit float, equal to the sum of buffer[range.min.. range.max]
 */
-export function sumRange(
+export function sumRange<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        pool: UtilityMemoryPool;
-        pass: GPUComputePassEncoder;
+        enc: ManagedCommandEncoder<T>;
         pipelines: { computeSum: ReturnType<typeof buildSumPipeline> };
     },
-    data: { buffer: GPUBuffer; range: { min: number; max: number } }
+    data: { buffer: GPUBuffer | BufferHandle<T>; range: { min: number; max: number } }
 ) {
-    const { dev, pass, pipelines, pool } = gpu;
+    const { dev, enc, pipelines } = gpu;
     const layout = pipelines.computeSum.pipe.getBindGroupLayout(0);
-    pass.setPipeline(pipelines.computeSum.pipe);
+    // pass.setPipeline(pipelines.computeSum.pipe);
     // recursive - each pass decreases the input size by a factor of 32
     // so even a massive buffer wont result in much recursion depth.
-    return sumRangeHelper({ dev, pass, pool, layout }, data, 0);
+    return sumRangeHelper({ dev, enc, layout, pipeline: pipelines.computeSum.pipe }, data, 0);
 }

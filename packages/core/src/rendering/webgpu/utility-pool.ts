@@ -37,41 +37,7 @@ case #1 is not really important here - its memory is associated with the "thing"
 are memory that is NOT about "the thing" but is about the act of dispatching gpu work!
 
 */
-type IntermediateGPUBuffer = GPUBuffer & { _TAG: 'intermediate' };
-type ReadonlyGPUBuffer = GPUBuffer & { _TAG: 'readonly' };
 
-/**
-A pool of buffer memory, with a specific interface to support a common 'happy-path' pattern
-we observe often in multipass compute workloads. A pool like this is best used with a single
-command-encoder at a time - as of course that makes it easy(er) to reason about when it is safe
-to release memory for re-use, because you can reason about the order in which underlying buffers
-will be referenced in the commands you encode.
-*/
-export interface UtilityMemoryPool {
-    /**
-    request a buffer from the pool matching (or exceeding) the given @param desc.
-    the buffers returned from this method should only be written to via a queued draw/dispatch -
-    DO not use dev.queue.writeBuffer on a buffer returned via requestQueuedBuffer.
-    */
-    requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined;
-    /**
-    release a buffer that was requested from this pool via requestQueuedBuffer. doing so marks the buffer
-    as available for re-use. The ONLY thing making this re-use "safe" is is that all reads/writes are queued, and so the
-    order of those writes is easy to reason about.
-    */
-    releaseQueuedBuffer(buffer: IntermediateGPUBuffer): void;
-    // request a 'write-once, read many' buffer - best for small uniform values, written once per frame.
-    // cannot be 'released' because that would result in a new write, were it to be re-used this frame.
-
-    /**
-    request a buffer from the queue, with an initial value to write.
-    @param data the contents to write to the requested buffer
-    @param the description of the buffer to request
-    note that there is no mechanism by which to release this buffer for re-use. because its intended use is
-    to be written to via dev.queue.writeBuffer(), it becomes impossible to safely re-use these buffers.
-    */
-    requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined;
-}
 /**
 a very basic webGPU buffer pool. buffers may be requested and subsequently released back to the pool.
 it is entirely up to the user to ensure that memory released back to the pool is actually safe to re-use.
@@ -99,45 +65,17 @@ export interface GpuBufferPool {
     destroyAll(): void;
 }
 
-export class SingleQueueMemoryPool implements UtilityMemoryPool {
-    constructor(
-        readonly dev: GPUDevice,
-        readonly pool: GpuBufferPool
-    ) {}
-    // only safe to call after referenced memory has been submitted()!
-    reclaimAll() {
-        this.pool.reclaimAll();
-    }
-    destroy() {
-        this.pool.reclaimAll();
-        this.pool.destroyAll();
-    }
-    requestQueuedBuffer(desc: GPUBufferDescriptor): IntermediateGPUBuffer | undefined {
-        const buffer = this.pool.request(desc);
-        if (!buffer) return undefined;
-
-        return buffer as IntermediateGPUBuffer; // the lie is the point - this is not to be checked at runtime!
-    }
-    releaseQueuedBuffer(buffer: IntermediateGPUBuffer): void {
-        this.pool.release(buffer);
-    }
-    requestReadonlyBuffer(desc: GPUBufferDescriptor, data: ArrayBuffer): ReadonlyGPUBuffer | undefined {
-        const buffer = this.pool.request(desc);
-        if (!buffer) return undefined;
-        this.dev.queue.writeBuffer(buffer, 0, data);
-        return buffer as ReadonlyGPUBuffer; // the lie is the point - this is not to be checked at runtime!
-    }
-}
-
 // these are private utilities for our very simple buffer pool //
 
 function poolKey(desc: { size: number; usage: number }) {
     const { size, usage } = desc;
-    return `${size}|${usage}`;
+    const bucketedSize = Math.max(16, 2 ** Math.ceil(Math.log2(size)));
+    return `${bucketedSize}|${usage}`;
 }
 function makePool(device: GPUDevice, size: number, usage: number) {
     const available = new Set<GPUBuffer>();
     const outstanding = new Set<GPUBuffer>();
+    const bucketedSize = Math.max(16, 2 ** Math.ceil(Math.log2(size)));
     return {
         requestBuffer: (label: string = '') => {
             if (available.size > 0) {
@@ -147,7 +85,7 @@ function makePool(device: GPUDevice, size: number, usage: number) {
                     return buf;
                 }
             }
-            const b = device.createBuffer({ size, usage, label: uniqueId('pooled_') + label });
+            const b = device.createBuffer({ size: bucketedSize, usage, label: uniqueId('pooled_') + label });
             outstanding.add(b);
             return b;
         },
@@ -186,10 +124,9 @@ export class BasicBufferPool implements GpuBufferPool {
         this.outstanding = new Map();
     }
     private getOrCreatePool(desc: GPUBufferDescriptor) {
-        const bucketedSize = Math.max(16, 2 ** Math.ceil(Math.log2(desc.size)));
-        const key = poolKey({ ...desc, size: bucketedSize });
+        const key = poolKey(desc);
         if (!this.pools[key]) {
-            this.pools[key] = makePool(this.device, bucketedSize, desc.usage);
+            this.pools[key] = makePool(this.device, desc.size, desc.usage);
         }
         return this.pools[key]!;
     }

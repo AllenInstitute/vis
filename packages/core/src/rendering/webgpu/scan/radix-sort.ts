@@ -1,8 +1,7 @@
 import * as wgh from 'webgpu-utils';
 import { exclusiveSum, type buildScanPipelines } from './prefix-sum';
 import { map } from 'lodash-es';
-import { type UtilityMemoryPool } from '../utility-pool';
-
+import { type ManagedCommandEncoder, type ManagedBindGroup } from '../managed-encoder';
 // so to do the radix sort, this is the general pattern
 // 1. run the radix_sort shader - it builds local_prefix_sums and
 // block sums
@@ -204,14 +203,14 @@ export function buildRadixPipelines(dev: GPUDevice) {
     };
 }
 
-type DoubleBuffer = {
-    A: { radix: GPUBindGroup; reOrder: GPUBindGroup };
-    B: { radix: GPUBindGroup; reOrder: GPUBindGroup };
+type DoubleBuffer<T extends symbol> = {
+    A: { radix: ManagedBindGroup<T>; reOrder: ManagedBindGroup<T> };
+    B: { radix: ManagedBindGroup<T>; reOrder: ManagedBindGroup<T> };
 };
 /**
  * sorts both data.sortByKeys and data.values by the values in sortByKeys, ascending, in-place
  *
- * @param pass an open compute pass, on which all work will be encoded. pass will remain open when this function finishes.
+ * @param enc a managed command encoder, which provides temporary memory allocation, and command encoding (of course)
  * @param range the first and last (exclusive) index of the region of the data to be sorted
  * @param bitCount the number of bits needed to encode the values in sortByKeys - using a lower number than needed will result in incorrect results.
  * @param sortByKeys the "keys" by which to sort
@@ -220,8 +219,7 @@ type DoubleBuffer = {
 export function sortBy(
     gpu: {
         dev: GPUDevice;
-        pass: GPUComputePassEncoder;
-        pool: UtilityMemoryPool;
+        enc: ManagedCommandEncoder<symbol>;
         pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
     },
     data: { sortByKeys: GPUBuffer; values: GPUBuffer; range: { min: number; max: number } },
@@ -231,28 +229,29 @@ export function sortBy(
     bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
 ) {
     const { sortByKeys: keys, values, range } = data;
-    const { dev, pass, pool, pipelines } = gpu;
+    const { dev, enc, pipelines } = gpu;
 
     const elems = keys.size / 4;
     const wgs = Math.ceil(elems / 32);
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
 
-    const sortRange = pool.requestReadonlyBuffer(
+    const sortRange = enc.getBuffer(
         { size: 8, usage: U, label: `uniform sort range` },
         new Uint32Array([range.min, range.max]).buffer
     )!;
+
     // intermediate results memory //
     // 4 4-byte elements per work-group!!
-    const blockSums = pool.requestQueuedBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
-    const localPrefixSums = pool.requestQueuedBuffer({
+    const blockSums = enc.getBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
+    const localPrefixSums = enc.getBuffer({
         size: elems * 4,
         usage: STORAGE,
         label: 'local radix prefix sums',
     });
     // we cant quite sort in-place - we use a flipflop double buffer strategy:
-    const tmpKeys = pool.requestQueuedBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate keys' });
-    const tmpVals = pool.requestQueuedBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate values' });
+    const tmpKeys = enc.getBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate keys' });
+    const tmpVals = enc.getBuffer({ size: elems * 4, usage: STORAGE, label: 'alternate values' });
 
     // die if we're out of memory
     if (!tmpKeys || !tmpVals || !blockSums || !localPrefixSums) {
@@ -266,9 +265,9 @@ export function sortBy(
     // we use a double-buffer to swap between even/odd pairs of buffer bindings
     // and because there are two passes (radix block sums and reordering) and their bindings are incompatible
     // we make this big looking mess:
-    const dblBuffer: DoubleBuffer = {
+    const dblBuffer: DoubleBuffer<symbol> = {
         A: {
-            radix: dev.createBindGroup({
+            radix: enc.createBindGroup({
                 layout: bg0L,
                 label: 'radix sort bindings',
                 entries: [
@@ -278,7 +277,7 @@ export function sortBy(
                     { binding: 6, resource: sortRange },
                 ],
             }),
-            reOrder: dev.createBindGroup({
+            reOrder: enc.createBindGroup({
                 layout: bg0L_reorder,
                 label: 'radix sort bindings',
                 entries: [
@@ -294,7 +293,7 @@ export function sortBy(
         },
         // swap keys/vals with tmpKeys/tmpVals
         B: {
-            radix: dev.createBindGroup({
+            radix: enc.createBindGroup({
                 layout: bg0L,
                 label: 'radix sort bindings',
                 entries: [
@@ -304,7 +303,7 @@ export function sortBy(
                     { binding: 6, resource: sortRange },
                 ],
             }),
-            reOrder: dev.createBindGroup({
+            reOrder: enc.createBindGroup({
                 layout: bg0L_reorder,
                 label: 'radix sort bindings',
                 entries: [
@@ -328,36 +327,51 @@ export function sortBy(
     // all possible pass-counts
     // end with the final data in the original buffers:
     // we handle 2 bits at a time:
+
     for (var bit = 0; bit < bitCount; bit += 2) {
         // we also need a uniform buffer - for the bitcount
-        const uni = pool.requestReadonlyBuffer(
+        const uni = enc.getBuffer(
             { size: 4, usage: U, label: `uniform (bitcount)=${bit}` },
             new Uint32Array([bit]).buffer
         )!;
-        const bg1 = dev.createBindGroup({
+        const bg1 = enc.createBindGroup({
             layout: bg1L,
             label: 'bitcount uniform bindgroup',
             entries: [{ binding: 0, resource: uni }],
         });
+        // now - accumulate virtual commands
         // radix block sums!
-        pass.setPipeline(pipelines.radixBlocks.pipe);
-        pass.setBindGroup(0, dblBuffer.A.radix);
-        pass.setBindGroup(1, bg1);
-        pass.dispatchWorkgroups(wgs);
+        enc.enqueue({
+            kind: 'computePass',
+            commands: [
+                { cmd: 'setPipeline', params: [pipelines.radixBlocks.pipe] },
+                { cmd: 'setBindGroup', params: [0, dblBuffer.A.radix] },
+                { cmd: 'setBindGroup', params: [1, bg1] },
+                { cmd: 'dispatchWorkgroups', params: [wgs] },
+            ],
+        });
+        // pass.setPipeline(pipelines.radixBlocks.pipe);
+        // pass.setBindGroup(0, dblBuffer.A.radix);
+        // pass.setBindGroup(1, bg1);
+        // pass.dispatchWorkgroups(wgs);
 
         // now - prefix-sum-ify those block-sums!
         exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: wgs * 4 } });
 
         // the block-sums now tell each element where it belongs - put it there!
-        pass.setPipeline(pipelines.radixReorder.pipe);
-        pass.setBindGroup(0, dblBuffer.A.reOrder);
-        pass.setBindGroup(1, bg1);
-        pass.dispatchWorkgroups(wgs);
+        enc.enqueue({
+            kind: 'computePass',
+            commands: [
+                { cmd: 'setPipeline', params: [pipelines.radixReorder.pipe] },
+                { cmd: 'setBindGroup', params: [0, dblBuffer.A.reOrder] },
+                { cmd: 'setBindGroup', params: [1, bg1] },
+                { cmd: 'dispatchWorkgroups', params: [wgs] },
+            ],
+        });
+        // pass.setPipeline(pipelines.radixReorder.pipe);
+        // pass.setBindGroup(0, dblBuffer.A.reOrder);
+        // pass.setBindGroup(1, bg1);
+        // pass.dispatchWorkgroups(wgs);
         swap();
     }
-    // pass.end();
-    pool.releaseQueuedBuffer(tmpKeys);
-    pool.releaseQueuedBuffer(tmpVals);
-    pool.releaseQueuedBuffer(blockSums);
-    pool.releaseQueuedBuffer(localPrefixSums);
 }

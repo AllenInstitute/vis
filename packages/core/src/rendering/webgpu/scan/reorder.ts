@@ -1,6 +1,6 @@
 import { map } from 'lodash-es';
 import * as wgh from 'webgpu-utils';
-import { type UtilityMemoryPool } from '../utility-pool';
+import type { BufferHandle, ManagedCommandEncoder } from '../managed-encoder';
 
 const code = /*wgsl */ `
 
@@ -67,34 +67,30 @@ export function buildReOrderPipeline(dev: GPUDevice) {
 @param range the min and max (exclusive) index of the OUTPUT buffer to produce results for - note that a value written to an i within the @param range may be sourced from somewhere outside that range.
 
 */
-export function reOrderByIndex(
+export function reOrderByIndex<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        pool: UtilityMemoryPool;
-        pass: GPUComputePassEncoder;
+        enc: ManagedCommandEncoder<T>;
         pipelines: { reOrderByIndex: ReturnType<typeof buildReOrderPipeline> };
     },
     data: {
-        indexes: GPUBuffer;
-        values: GPUBuffer;
-        sortedValuesOut: GPUBuffer;
+        indexes: GPUBuffer | BufferHandle<T>;
+        values: GPUBuffer | BufferHandle<T>;
+        sortedValuesOut: GPUBuffer | BufferHandle<T>;
         range: { min: number; max: number };
     }
 ) {
-    const { dev, pass, pipelines, pool } = gpu;
+    const { dev, enc, pipelines } = gpu;
     const UNI = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     const { indexes, values, sortedValuesOut, range } = data;
     const span = range.max - range.min;
     const nWorkgroups = Math.ceil(span / 32);
-    const rangeUni = pool.requestReadonlyBuffer(
-        { size: 8, usage: UNI },
-        new Uint32Array([range.min, range.max]).buffer
-    );
+    const rangeUni = enc.getBuffer({ size: 8, usage: UNI }, new Uint32Array([range.min, range.max]).buffer);
     if (!rangeUni) {
         throw new Error('out of pool memory!');
     }
     const bgL = pipelines.reOrderByIndex.pipe.getBindGroupLayout(0);
-    const bg0 = dev.createBindGroup({
+    const bg0 = enc.createBindGroup({
         layout: bgL,
         label: `reOrder`,
         entries: [
@@ -104,7 +100,15 @@ export function reOrderByIndex(
             { binding: 3, resource: rangeUni },
         ],
     });
-    pass.setPipeline(pipelines.reOrderByIndex.pipe);
-    pass.setBindGroup(0, bg0);
-    pass.dispatchWorkgroups(nWorkgroups);
+    enc.enqueue({
+        kind: 'computePass',
+        commands: [
+            { cmd: 'setPipeline', params: [pipelines.reOrderByIndex.pipe] },
+            { cmd: 'setBindGroup', params: [0, bg0] },
+            { cmd: 'dispatchWorkgroups', params: [nWorkgroups] },
+        ],
+    });
+    // pass.setPipeline(pipelines.reOrderByIndex.pipe);
+    // pass.setBindGroup(0, bg0);
+    // pass.dispatchWorkgroups(nWorkgroups);
 }

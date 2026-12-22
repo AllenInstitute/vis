@@ -1,7 +1,7 @@
 import * as wgh from 'webgpu-utils';
 import { buildScanPipelines, exclusiveSum } from './prefix-sum';
-import { type UtilityMemoryPool } from '../utility-pool';
 import { map } from 'lodash-es';
+import type { BufferHandle, ManagedCommandEncoder } from '../managed-encoder';
 const code = /*wgsl */ `
   // we want to count runs of =value'd elements
   @group(0) @binding(0)
@@ -97,26 +97,25 @@ export function buildRunStartPipeline(dev: GPUDevice) {
     };
 }
 
-export function firstIndexesOfDistinctValues(
+export function firstIndexesOfDistinctValues<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        pool: UtilityMemoryPool;
-        pass: GPUComputePassEncoder;
+        enc: ManagedCommandEncoder<T>;
         pipelines: ReturnType<typeof buildRunStartPipeline> & ReturnType<typeof buildScanPipelines>;
     },
     // the sorted data, we want to know where each run of identical values starts (by zero based index)
-    sortedData: GPUBuffer,
+    sortedData: GPUBuffer | BufferHandle<T>,
     range: { min: number; max: number },
     // a buffer that will be mutated to contain 2 elements per input element - formatted as pairs of [key,first_index_of_key]
     distinctValueIndexPairs: GPUBuffer
 ) {
-    const { dev, pool, pass, pipelines } = gpu;
-    const pred = pool.requestQueuedBuffer({
+    const { dev, enc, pipelines } = gpu;
+    const pred = enc.getBuffer({
         size: sortedData.size,
         usage: GPUBufferUsage.STORAGE,
         label: 'predicate results',
     });
-    const rangeUni = pool.requestReadonlyBuffer(
+    const rangeUni = enc.getBuffer(
         {
             size: 8,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -129,7 +128,7 @@ export function firstIndexesOfDistinctValues(
     const elems = sortedData.size / 4;
     const wgs = Math.ceil(elems / 32);
     if (pred && rangeUni) {
-        const bg0 = dev.createBindGroup({
+        const bg0 = enc.createBindGroup({
             layout: bg0L,
             label: `data and pred bindings`,
             entries: [
@@ -138,17 +137,34 @@ export function firstIndexesOfDistinctValues(
                 { binding: 2, resource: rangeUni },
             ],
         });
-        const bg1 = dev.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: distinctValueIndexPairs }] });
-        pass.setPipeline(pipelines.markFirstIndex.pipe);
-        pass.setBindGroup(0, bg0);
-        pass.dispatchWorkgroups(wgs);
+        const bg1 = enc.createBindGroup({ layout: bg1L, entries: [{ binding: 0, resource: distinctValueIndexPairs }] });
+        enc.enqueue({
+            kind: 'computePass',
+            commands: [
+                { cmd: 'setPipeline', params: [pipelines.markFirstIndex.pipe] },
+                { cmd: 'setBindGroup', params: [0, bg0] },
+                { cmd: 'dispatchWorkgroups', params: [wgs] },
+            ],
+        });
+        // pass.setPipeline(pipelines.markFirstIndex.pipe);
+        // pass.setBindGroup(0, bg0);
+        // pass.dispatchWorkgroups(wgs);
         // ok... now do a prefix-sum on the predicate buffer! wooo!
         exclusiveSum(gpu, { buffer: pred, range });
         // now -
-        pass.setPipeline(pipelines.compactIndexes.pipe);
-        pass.setBindGroup(0, bg0);
-        pass.setBindGroup(1, bg1);
-        pass.dispatchWorkgroups(wgs);
-        pool.releaseQueuedBuffer(pred);
+        enc.enqueue({
+            kind: 'computePass',
+            commands: [
+                { cmd: 'setPipeline', params: [pipelines.compactIndexes.pipe] },
+                { cmd: 'setBindGroup', params: [0, bg0] },
+                { cmd: 'setBindGroup', params: [1, bg1] },
+                { cmd: 'dispatchWorkgroups', params: [wgs] },
+            ],
+        });
+        // pass.setPipeline(pipelines.compactIndexes.pipe);
+        // pass.setBindGroup(0, bg0);
+        // pass.setBindGroup(1, bg1);
+        // pass.dispatchWorkgroups(wgs);
+        // pool.releaseQueuedBuffer(pred);
     }
 }

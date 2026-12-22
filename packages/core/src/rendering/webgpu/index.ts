@@ -53,4 +53,5 @@ export { buildRadixPipelines, sortBy } from './scan/radix-sort';
 export { buildReOrderPipeline, reOrderByIndex } from './scan/reorder';
 
 // memory pool utils
-export { BasicBufferPool, type GpuBufferPool, SingleQueueMemoryPool, type UtilityMemoryPool } from './utility-pool';
+export { BasicBufferPool, type GpuBufferPool } from './utility-pool';
+export { CmdEncoder, type BufferHandle, type ManagedBindGroup, type ManagedCommandEncoder } from './managed-encoder';
