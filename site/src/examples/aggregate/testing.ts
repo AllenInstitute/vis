@@ -18,16 +18,15 @@ import { keys } from 'lodash-es';
 import sortBy from 'lodash-es/sortBy';
 
 // the main thing to test is the ranged aspect of all the utils - sorts, counts, sums
-const nRows = 32 * 4; // + 16; // make it not quite fit in the workgroup size
-const testRange = { min: 0, max: nRows };
+// const nRows = 32 * 4 + 16; // make it not quite fit in the workgroup size
 const NUM_DISTINCT = 12;
 const SORT_BITS = 4; //
-function makeTestData() {
+function makeTestData(nRows: number, numDistinct: number) {
     const ints = new Uint32Array(nRows);
     const floats = new Float32Array(nRows);
     const objects: Array<{ int: number; float: number }> = [];
     for (let i = 0; i < nRows; i++) {
-        ints[i] = Math.random() * NUM_DISTINCT;
+        ints[i] = Math.random() * numDistinct;
         floats[i] = Math.random();
         objects.push({ int: ints[i], float: floats[i] });
     }
@@ -38,7 +37,7 @@ function makeTestData() {
     };
 }
 
-function makeExpectedValues(data: ReturnType<typeof makeTestData>, range: { min: number; max: number }) {
+function makeExpectedValues(data: ReturnType<typeof makeTestData>, nRows: number, range: { min: number; max: number }) {
     // get the range out of the thing
 
     const sortMe = data.objects.slice(range.min, range.max);
@@ -93,29 +92,59 @@ export async function runTestSuite() {
     if (!device) {
         throw new Error('no webgpu');
     }
-    await setupTest(device);
+
+    const pipelines = buildPipelines(device);
+
+    await doTest(device, pipelines, 'easy, full N mod 32==0 range', {
+        nRows: 32 * 4,
+        numDistinctValues: 12,
+        range: { min: 0, max: 32 * 4 },
+    });
+    await doTest(device, pipelines, 'full range, non-divisible # of rows', {
+        nRows: 32 * 4 + 16,
+        numDistinctValues: 12,
+        range: { min: 0, max: 32 * 4 + 16 },
+    });
 }
 
-export async function setupTest(dev: GPUDevice) {
-    // const range = { min: 11, max: nRows - 7 };
-    const range = testRange;
-    const data = makeTestData();
-    const expected = makeExpectedValues(data, range);
-    const pipelines = buildPipelines(dev);
+async function doTest(
+    dev: GPUDevice,
+    pipelines: ReturnType<typeof buildPipelines>,
+    title: string,
+    conditions: {
+        nRows: number;
+        range: { min: number; max: number };
+        numDistinctValues: number;
+    }
+) {
+    const { nRows, range, numDistinctValues } = conditions;
+    const data = makeTestData(nRows, numDistinctValues);
+    const expected = makeExpectedValues(data, nRows, range);
+    const results = await runGPUWork(dev, pipelines, data, nRows, range);
 
-    // ok - safe to read those buffers
-    const results = await runTest(dev, pipelines, data, range);
-    const yay = checkResults(expected, results);
+    console.log(`------------------------------------------`);
+    console.warn(`running test: ${title}`);
+    console.dir(conditions);
+    const yay = checkResults(nRows, expected, results);
     if (yay.status === 'fail') {
         console.error(yay.msg);
     } else {
-        console.log('tests... PASS!');
+        console.warn('--->PASS!');
     }
 }
-function checkResults(expected: ReturnType<typeof makeExpectedValues>, results: Awaited<ReturnType<typeof runTest>>) {
+function checkResults(
+    nRows: number,
+    expected: ReturnType<typeof makeExpectedValues>,
+    results: Awaited<ReturnType<typeof runGPUWork>>
+) {
     // ints and floats must be identical
+    const deltas = new Float32Array(nRows);
+    for (let i = 0; i < nRows; i++) {
+        deltas[i] = expected.floats[i] - results.floats[i];
+    }
     for (let i = 0; i < nRows; i++) {
         if (expected.floats[i] !== results.floats[i]) {
+            console.log(deltas);
             return { msg: 'failure - non-identical sorted floats!', status: 'fail' } as const;
         }
         if (expected.ints[i] !== results.ints[i]) {
@@ -155,10 +184,11 @@ function checkResults(expected: ReturnType<typeof makeExpectedValues>, results: 
     return { status: 'succeed' } as const;
 }
 
-async function runTest(
+async function runGPUWork(
     dev: GPUDevice,
     pipelines: ReturnType<typeof buildPipelines>,
     data: { ints: Uint32Array; floats: Float32Array },
+    nRows: number,
     range: { min: number; max: number }
 ) {
     const pool = new BasicBufferPool(dev);
@@ -195,22 +225,9 @@ async function runTest(
 
     // run the GPU work //
     const enc = new CmdEncoder(dev, pool, Symbol());
+
     gpuSortBy({ dev, enc, pipelines }, { sortByKeys: gpuInts, values: gpuFloats, range }, SORT_BITS);
-    // sorts the given range... now sum that range of the sorted floats
-    const gpuSum = sumRange({ dev, enc, pipelines }, { buffer: gpuFloats, range });
-    // also - count the start-indexes within that range
-    firstIndexesOfDistinctValues({ dev, enc, pipelines }, gpuInts, range, indexResults);
-    // copy out (where needed...)
-    enc.enqueue({
-        kind: 'copyBufferToBuffer',
-        dst: indexReader,
-        src: indexResults,
-        dstOffset: 0,
-        srcOffset: 0,
-        size: NUM_DISTINCT * 8,
-    });
-    enc.enqueue({ kind: 'copyBufferToBuffer', dst: gpuSumReader, src: gpuSum, dstOffset: 0, srcOffset: 0, size: 4 });
-    // the sort happens in place - so read out the original (having been mutated) buffers
+    // copy out the sorted data now:
     enc.enqueue({
         kind: 'copyBufferToBuffer',
         dst: floatsReader,
@@ -227,6 +244,22 @@ async function runTest(
         srcOffset: 0,
         size: nRows * 4,
     });
+    // sorts the given range... now sum that range of the sorted floats
+    const gpuSum = sumRange({ dev, enc, pipelines }, { buffer: gpuFloats, range });
+    // also - count the start-indexes within that range
+    firstIndexesOfDistinctValues({ dev, enc, pipelines }, gpuInts, range, indexResults);
+    // copy out (where needed...)
+    enc.enqueue({
+        kind: 'copyBufferToBuffer',
+        dst: indexReader,
+        src: indexResults,
+        dstOffset: 0,
+        srcOffset: 0,
+        size: NUM_DISTINCT * 8,
+    });
+    enc.enqueue({ kind: 'copyBufferToBuffer', dst: gpuSumReader, src: gpuSum, dstOffset: 0, srcOffset: 0, size: 4 });
+    // the sort happens in place - so read out the original (having been mutated) buffers
+
     enc.finishAndSubmit();
     // read data back to CPU
     await Promise.all([
@@ -239,9 +272,10 @@ async function runTest(
     const indexes = new Uint32Array(NUM_DISTINCT * 2);
     const ints = new Uint32Array(nRows);
     const floats = new Float32Array(nRows);
+    // const [t,ind,is,fs]=[gpuSumReader.getMappedRange(),indexReader.getMappedRange()]
     total.set(new Float32Array(gpuSumReader.getMappedRange()));
-    indexes.set(new Float32Array(indexReader.getMappedRange()));
-    ints.set(new Float32Array(intsReader.getMappedRange()));
+    indexes.set(new Uint32Array(indexReader.getMappedRange()));
+    ints.set(new Uint32Array(intsReader.getMappedRange()));
     floats.set(new Float32Array(floatsReader.getMappedRange()));
     gpuSumReader.unmap();
     indexReader.unmap();
