@@ -125,7 +125,7 @@ export function firstIndexesOfDistinctValues<T extends symbol>(
     );
     const bg0L = pipelines.markFirstIndex.pipe.getBindGroupLayout(0);
     const bg1L = pipelines.compactIndexes.pipe.getBindGroupLayout(1);
-    const elems = sortedData.size / 4;
+    const elems = range.max - range.min;
     const wgs = Math.ceil(elems / 32);
     if (pred && rangeUni) {
         const bg0 = enc.createBindGroup({

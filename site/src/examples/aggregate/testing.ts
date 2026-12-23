@@ -100,10 +100,25 @@ export async function runTestSuite() {
         numDistinctValues: 12,
         range: { min: 0, max: 32 * 4 },
     });
-    await doTest(device, pipelines, 'full range, non-divisible # of rows', {
+    await doTest(device, pipelines, 'single workgroup, [0->16)', {
+        nRows: 32,
+        numDistinctValues: 12,
+        range: { min: 0, max: 16 },
+    });
+    await doTest(device, pipelines, 'single workgroup, [16->32)', {
+        nRows: 32,
+        numDistinctValues: 12,
+        range: { min: 16, max: 32 },
+    });
+    await doTest(device, pipelines, 'full range, non-workgroup-divisible # of rows', {
         nRows: 32 * 4 + 16,
         numDistinctValues: 12,
         range: { min: 0, max: 32 * 4 + 16 },
+    });
+    await doTest(device, pipelines, 'weird range, non-workgroup-divisible # of rows', {
+        nRows: 32 * 4 + 16,
+        numDistinctValues: 12,
+        range: { min: 11, max: 32 * 4 + 13 },
     });
 }
 
@@ -143,14 +158,17 @@ function checkResults(
         deltas[i] = expected.floats[i] - results.floats[i];
     }
     for (let i = 0; i < nRows; i++) {
-        if (expected.floats[i] !== results.floats[i]) {
-            console.log(deltas);
-            return { msg: 'failure - non-identical sorted floats!', status: 'fail' } as const;
-        }
         if (expected.ints[i] !== results.ints[i]) {
             return { msg: 'failure - non-identical sorted ints!', status: 'fail' } as const;
         }
     }
+    for (let i = 0; i < nRows; i++) {
+        if (expected.floats[i] !== results.floats[i]) {
+            console.log(deltas);
+            return { msg: 'failure - non-identical sorted floats!', status: 'fail' } as const;
+        }
+    }
+
     // a 32 bit sum might not equal a 64bit sum (cpu)
     const diff = results.total[0] - expected.total;
     if (Math.abs(diff) > 0.001) {
@@ -167,7 +185,7 @@ function checkResults(
         if (key > -1) {
             if (expected.firstIndexes[key] !== index) {
                 return {
-                    msg: `failure: non-equal index for category: expected ${key}${expected.firstIndexes[key]} ${key}:${index}`,
+                    msg: `failure: non-equal index for category: expected ${key}:${expected.firstIndexes[key]} ${key}:${index}`,
                     status: 'fail',
                 } as const;
             } else {

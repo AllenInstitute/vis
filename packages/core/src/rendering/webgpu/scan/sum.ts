@@ -44,11 +44,15 @@ function makeSumShader(type: 'f32' | 'u32' | 'i32', WGSIZE: number) {
         let lid = lIndex.x;
         let wgIndex = workgroupIndex(wid,num_wg);
         let blockBase = wgIndex * ${WGSIZE};
+
+        let span:u32 = range.y-range.x;
+        let n_blocks = min(u32(ceil(f32(span)/f32(${WGSIZE}))), arrayLength(&block_sum));
+
         let gid = range.x + (blockBase + lid);
         globalToLocal(lid,gid);
         workgroupBarrier();
         upsweep(lid);
-        if(lid==0&& wgIndex < arrayLength(&block_sum)){
+        if(lid==0&& wgIndex < n_blocks){
             block_sum[wgIndex]=local_sum[${WGSIZE}-1];
         }
     }

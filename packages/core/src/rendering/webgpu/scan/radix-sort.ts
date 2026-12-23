@@ -64,7 +64,7 @@ const code = /* wgsl */ `
 
           var FinalThread: u32 = 0xffffffff;
           if(wgIndex < wgCount){
-              FinalThread = min(WGSize,arrayLength(&input)-wId)-1;
+              FinalThread = min(WGSize,min(range.y,arrayLength(&input))-wId)-1;
           }
 
           let TPW:u32 = WGSize+ 1;
@@ -115,7 +115,7 @@ const code = /* wgsl */ `
 
           // finally -
           if(gId < range.y){
-              local_prefix_sums[gId]=bit_prefix_sums[bits];
+              local_prefix_sums[gId]= bit_prefix_sums[bits];
           }
       }
 
@@ -230,8 +230,9 @@ export function sortBy(
 ) {
     const { sortByKeys: keys, values, range } = data;
     const { dev, enc, pipelines } = gpu;
+    const elems = range.max - range.min;
 
-    const elems = keys.size / 4;
+    // const elems = keys.size / 4;
     const wgs = Math.ceil(elems / 32);
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;

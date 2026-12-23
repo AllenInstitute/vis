@@ -11,6 +11,10 @@ const code = /*wgsl */ `
   const WGSIZE = 32u;
   @group(0) @binding(0)
   var<storage, read_write> global_sum: array<u32>;
+
+  // note: the global_sum array is accessed only within the given range -
+  // however, the block_sums array must be sized to match that given range,
+  // it is always written to at the following indexes: [0, ...(range.max-range.min)/WGSIZE ]
   @group(0) @binding(1)
   var<storage, read_write> block_sum: array<u32>;
 
@@ -77,8 +81,8 @@ const code = /*wgsl */ `
       let wg_linear = workgroupIndex(wid, num_wg);
       let block_base = wg_linear * WGSIZE;
       let gid = range.x + (block_base + lid);
-      // let n = range.y;
-      let n_blocks = arrayLength(&block_sum);
+      let span:u32 = range.y-range.x;
+      let n_blocks = min(u32(ceil(f32(span)/f32(WGSIZE))), arrayLength(&block_sum));
       // copy global data to local for our private block sum
       globalToLocal(lid,gid);
       upsweep(lid);
@@ -101,7 +105,8 @@ const code = /*wgsl */ `
       @builtin(num_workgroups) num_wg: vec3<u32>
   ){
       // add the appropriate block sum to every value (within range)
-      let n_blocks = arrayLength(&block_sum);
+      let span:u32 = range.y-range.x;
+      let n_blocks = min(u32(ceil(f32(span)/f32(WGSIZE))), arrayLength(&block_sum));
       let wgid = workgroupIndex(wid, num_wg);
       if (wgid >= n_blocks) { return; }
       let gid = range.x + (wgid * WGSIZE) + lid.x;
