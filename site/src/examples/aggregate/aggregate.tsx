@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { init, type GroupInfo } from './demo';
+import { runTestSuite } from './testing';
 
 let runner: undefined | ((groupBy: 'type' | 'region') => Promise<Array<GroupInfo>>);
 
@@ -9,6 +10,9 @@ export function Aggregate() {
     }, []);
     const [byType, setByType] = useState<GroupInfo[]>([]);
     const [byRegion, setByRegion] = useState<GroupInfo[]>([]);
+    const testme = useCallback(async () => {
+        runTestSuite();
+    }, []);
     const clickme = useCallback(async () => {
         if (runner) {
             // these run concurrently...
@@ -75,6 +79,7 @@ export function Aggregate() {
                     ))}
                 </tbody>
             </table>
+            <button onClick={testme}>Run tests!</button>
         </div>
     );
 }
