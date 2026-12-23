@@ -95,7 +95,10 @@ type RenderPassCommand<T extends symbol> =
     | RenderPassCommandMap[keyof RenderPassCommandMap] // pass-through compute pass commands
     // and now the ones we removed, and should override
     | { cmd: 'setBindGroup'; params: [index: number, bg: OverrideBindGroupArg<T>] }
-    | { cmd: 'setIndexBuffer'; params: [buffer: OverrideBufferArg<T>] }
+    | {
+          cmd: 'setIndexBuffer';
+          params: [buffer: OverrideBufferArg<T>, indexFormat: GPUIndexFormat, offset?: GPUSize64, size?: GPUSize64];
+      }
     | {
           cmd: 'setVertexBuffer';
           params: [slot: GPUIndex32, buffer: OverrideBufferArg<T> | null, offset?: GPUSize64, size?: GPUSize64];
@@ -137,11 +140,7 @@ function isManagedBindGroup<T extends symbol>(b: any, symbol: T): b is ManagedBi
         b.__TAG === symbol
     );
 }
-// if we want bindGroups that refer to our internal buffer handles...
-// we need a bgHandle
-// type BindGroupHandle<T extends Symbol> = {
 
-// }
 export type ManagedBindGroup<T extends symbol> = Readonly<{
     __brand: 'managedBindGroup';
     __TAG: T;
@@ -166,7 +165,6 @@ interface Pool<R, T> {
     release: (t: T) => void;
 }
 
-// const dispatchWorkgroups: GPUComputePassEncoder['dispatchWorkgroups'] = (x,y,z)=>({cmd:'dispatchWorkgroups',params:[x,y,z]})
 type BufferCopy<T extends symbol> = {
     kind: 'copyBufferToBuffer';
     srcOffset: number;
@@ -181,11 +179,13 @@ type ClearBuffer<T extends symbol> = {
     offset: number;
     size: number;
 };
-type Command<T extends symbol> =
-    | BufferCopy<T>
-    | ClearBuffer<T>
-    | { kind: 'computePass'; commands: ReadonlyArray<ComputePassCommand<T>> }
-    | { kind: 'renderPass'; desc: GPURenderPassDescriptor; commands: ReadonlyArray<RenderPassCommand<T>> };
+type ComputePass<T extends symbol> = { kind: 'computePass'; commands: ReadonlyArray<ComputePassCommand<T>> };
+type RenderPass<T extends symbol> = {
+    kind: 'renderPass';
+    desc: GPURenderPassDescriptor;
+    commands: ReadonlyArray<RenderPassCommand<T>>;
+};
+type Command<T extends symbol> = BufferCopy<T> | ClearBuffer<T> | ComputePass<T> | RenderPass<T>;
 
 export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
     private handles: Map<BufferHandle<T>, GPUBuffer>;
@@ -233,7 +233,6 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
         binding: GPUIndex32;
         resource: GPUBindingResource | BufferHandle<T>;
     }): GPUBindGroupEntry {
-        // if ('__brand' in bge.resource && bge.resource.__brand === 'managedBuffer') {
         if (isBufferHandle<T>(bge.resource, this.TAG)) {
             return { binding: bge.binding, resource: this.resolveBuffer(bge.resource)! };
         }
@@ -269,20 +268,72 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
         }
         return handle;
     }
+    private resolveBindGroup(bg: ManagedBindGroup<T> | GPUBindGroup) {
+        return isManagedBindGroup(bg, this.TAG) ? this.bindGroups.get(bg)! : bg;
+    }
     private preClearBuffers(enc: GPUCommandEncoder) {
-        // todo: remove this, it was for debugging - we should only consider this
-        // for zero-initialized buffers...
         // for all the buffers, if they're initialized as 0
-        // emit a clearBuffer command for them
+        // emit a clearBuffer command for them - because they are from a pool, they
+        // may have been already used, and thus potentially not filled with zeroes
+        // (webGPU buffers fresh from dev.createBuffer are always initialized to 0)
         for (const [handle, buffer] of this.handles) {
-            if (handle.initializationRequired !== 'value') {
-                console.log('pre-clear buffer: ', buffer.label);
+            if (handle.initializationRequired === 'zero') {
                 enc.clearBuffer(buffer);
             }
         }
     }
+    private execComputePass(pass: GPUComputePassEncoder, cmds: ComputePass<T>['commands']) {
+        for (const cmd of cmds) {
+            switch (cmd.cmd) {
+                case 'setBindGroup':
+                    pass.setBindGroup(cmd.params[0], this.resolveBindGroup(cmd.params[1]));
+                    break;
+                case 'dispatchWorkgroupsIndirect':
+                    pass.dispatchWorkgroupsIndirect(this.resolveBuffer(cmd.params[0])!, cmd.params[1]);
+                    break;
+                default:
+                    {
+                        const fn = pass[cmd.cmd];
+                        fn.apply(pass, cmd.params);
+                    }
+                    break;
+            }
+        }
+    }
+    private execRenderPass(pass: GPURenderPassEncoder, cmds: RenderPass<T>['commands']) {
+        for (const cmd of cmds) {
+            switch (cmd.cmd) {
+                case 'setBindGroup':
+                    pass.setBindGroup(cmd.params[0], this.resolveBindGroup(cmd.params[1]));
+                    break;
+                case 'setIndexBuffer':
+                    {
+                        const [b, format, ...rest] = cmd.params;
+                        pass.setIndexBuffer(this.resolveBuffer(b)!, format, ...rest);
+                    }
+                    break;
+                case 'setVertexBuffer':
+                    {
+                        const [slot, b, ...rest] = cmd.params;
+                        pass.setVertexBuffer(slot, b === null ? b : this.resolveBuffer(b)!, ...rest);
+                    }
+                    break;
+                case 'drawIndirect':
+                    pass.drawIndirect(this.resolveBuffer(cmd.params[0])!, cmd.params[1]);
+                    break;
+                case 'drawIndexedIndirect':
+                    pass.drawIndexedIndirect(this.resolveBuffer(cmd.params[0])!, cmd.params[1]);
+                    break;
+                default:
+                    {
+                        const fn = pass[cmd.cmd];
+                        fn.apply(pass, cmd.params);
+                    }
+                    break;
+            }
+        }
+    }
     finishAndSubmit(): number {
-        // interestingly - we could create the encoder here and now - lazy style?
         const enc = this.dev.createCommandEncoder();
         this.preClearBuffers(enc);
         // commit our commands to an encoder - make them real!
@@ -305,34 +356,14 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
                 case 'computePass':
                     {
                         const pass = enc.beginComputePass();
-                        for (const cmd of C.commands) {
-                            if (cmd.cmd === 'setBindGroup') {
-                                const [groupIndex, bg] = cmd.params;
-                                const real = isManagedBindGroup(bg, this.TAG) ? this.bindGroups.get(bg)! : bg;
-                                pass.setBindGroup(groupIndex, real);
-                            } else {
-                                // just try this tricky biz - sorry typescript
-                                const fn = pass[cmd.cmd];
-                                fn.apply(pass, cmd.params);
-                            }
-                        }
+                        this.execComputePass(pass, C.commands);
                         pass.end();
                     }
                     break;
                 case 'renderPass':
                     {
                         const pass = enc.beginRenderPass(C.desc);
-                        for (const cmd of C.commands) {
-                            if (cmd.cmd === 'setBindGroup') {
-                                const [groupIndex, bg] = cmd.params;
-                                const real = isManagedBindGroup(bg, this.TAG) ? this.bindGroups.get(bg)! : bg;
-                                pass.setBindGroup(groupIndex, real);
-                            } else {
-                                // just try this tricky biz
-                                const fn = pass[cmd.cmd]; //.apply(pass, cmd.params); // obviously the typechecker cant handle this - I think its ok
-                                fn.apply(pass, cmd.params);
-                            }
-                        }
+                        this.execRenderPass(pass, C.commands);
                         pass.end();
                     }
                     break;
