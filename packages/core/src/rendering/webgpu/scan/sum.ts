@@ -126,8 +126,6 @@ function sumRangeHelper<T extends symbol>(
             { cmd: 'dispatchWorkgroups', params: [nBlocks] },
         ],
     });
-    // pass.setBindGroup(0, bg0);
-    // pass.dispatchWorkgroups(nBlocks);
     if (nBlocks == 1) {
         return blockSums;
     }
@@ -150,7 +148,6 @@ export function sumRange<T extends symbol>(
 ) {
     const { dev, enc, pipelines } = gpu;
     const layout = pipelines.computeSum.pipe.getBindGroupLayout(0);
-    // pass.setPipeline(pipelines.computeSum.pipe);
     // recursive - each pass decreases the input size by a factor of 32
     // so even a massive buffer wont result in much recursion depth.
     return sumRangeHelper({ dev, enc, layout, pipeline: pipelines.computeSum.pipe }, data, 0);

@@ -108,7 +108,4 @@ export function reOrderByIndex<T extends symbol>(
             { cmd: 'dispatchWorkgroups', params: [nWorkgroups] },
         ],
     });
-    // pass.setPipeline(pipelines.reOrderByIndex.pipe);
-    // pass.setBindGroup(0, bg0);
-    // pass.dispatchWorkgroups(nWorkgroups);
 }

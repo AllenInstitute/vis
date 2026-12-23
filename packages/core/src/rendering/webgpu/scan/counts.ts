@@ -146,9 +146,6 @@ export function firstIndexesOfDistinctValues<T extends symbol>(
                 { cmd: 'dispatchWorkgroups', params: [wgs] },
             ],
         });
-        // pass.setPipeline(pipelines.markFirstIndex.pipe);
-        // pass.setBindGroup(0, bg0);
-        // pass.dispatchWorkgroups(wgs);
         // ok... now do a prefix-sum on the predicate buffer! wooo!
         exclusiveSum(gpu, { buffer: pred, range });
         // now -
@@ -161,10 +158,5 @@ export function firstIndexesOfDistinctValues<T extends symbol>(
                 { cmd: 'dispatchWorkgroups', params: [wgs] },
             ],
         });
-        // pass.setPipeline(pipelines.compactIndexes.pipe);
-        // pass.setBindGroup(0, bg0);
-        // pass.setBindGroup(1, bg1);
-        // pass.dispatchWorkgroups(wgs);
-        // pool.releaseQueuedBuffer(pred);
     }
 }

@@ -350,10 +350,6 @@ export function sortBy(
                 { cmd: 'dispatchWorkgroups', params: [wgs] },
             ],
         });
-        // pass.setPipeline(pipelines.radixBlocks.pipe);
-        // pass.setBindGroup(0, dblBuffer.A.radix);
-        // pass.setBindGroup(1, bg1);
-        // pass.dispatchWorkgroups(wgs);
 
         // now - prefix-sum-ify those block-sums!
         exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: wgs * 4 } });
@@ -368,10 +364,6 @@ export function sortBy(
                 { cmd: 'dispatchWorkgroups', params: [wgs] },
             ],
         });
-        // pass.setPipeline(pipelines.radixReorder.pipe);
-        // pass.setBindGroup(0, dblBuffer.A.reOrder);
-        // pass.setBindGroup(1, bg1);
-        // pass.dispatchWorkgroups(wgs);
         swap();
     }
 }
