@@ -9,13 +9,27 @@ export function Aggregate() {
     }, []);
     const [byType, setByType] = useState<GroupInfo[]>([]);
     const [byRegion, setByRegion] = useState<GroupInfo[]>([]);
-    const clickme = useCallback(() => {
+    const clickme = useCallback(async () => {
         if (runner) {
-            runner('type').then((c) => {
-                setByType(c);
-            });
+            // these run concurrently...
+            // the memory they use should be independant...
+            // so why do the values mess each other up?
+
+            // what if we use await?
+            // setByRegion(await runner('region'));
+            // console.log('-----------------------------------')
+            // setByType(await runner('type'));
+            // the issue was that we sort 2 of 3 columns in the first run
+            // then we sort the second catory WITH the already-sorted-by-something-else values, assuming they're aligned
+            // which they are not - both passes should sort the WHOLE table - we can now drop the awaits!
+            // the await makes things fine... except if you do region first... whats up with that?
+            // some unitialized thing? that would make sense...
+            // especially if the sums intermediate array was not zero at the outset...
             runner('region').then((c) => {
                 setByRegion(c);
+            });
+            runner('type').then((c) => {
+                setByType(c);
             });
         }
     }, []);

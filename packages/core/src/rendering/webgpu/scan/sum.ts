@@ -104,6 +104,7 @@ function sumRangeHelper<T extends symbol>(
     const nBlocks = Math.ceil(span / 32);
     const blockSums =
         nBlocks === 1 ? enc.getBuffer({ size: 4, usage: ANSWER }) : enc.getBuffer({ size: 4 * nBlocks, usage: BLOCK });
+
     const rangeUni = enc.getBuffer({ size: 8, usage: UNI }, new Uint32Array([min, max]).buffer);
     if (!rangeUni || !blockSums) {
         throw new Error('yup we are out of memory');

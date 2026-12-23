@@ -42,19 +42,17 @@ function makeFakeData(dev: GPUDevice, nRows: number, cellTypes: number[], brainR
     const type = new Uint32Array(nRows);
     const str = new Float32Array(nRows);
     for (let i = 0; i < nRows; i++) {
+        const t = pickRandom(cellTypes);
         region[i] = pickRandom(brainRegions);
-        type[i] = pickRandom(cellTypes);
-        str[i] = Math.random();
+        type[i] = t;
+        str[i] = t + (Math.random() - 0.5);
     }
-    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
     // ok but we want it on the gpu - put it there now
-    const gpuRegion = dev.createBuffer({ size: nRows * 4, usage });
-    const gpuType = dev.createBuffer({ size: nRows * 4, usage });
-    const gpuStrength = dev.createBuffer({ size: nRows * 4, usage });
-    dev.queue.writeBuffer(gpuRegion, 0, region);
-    dev.queue.writeBuffer(gpuType, 0, type);
-    dev.queue.writeBuffer(gpuStrength, 0, str);
-    return { cpu: { region, type, str }, gpu: { region: gpuRegion, type: gpuType, str: gpuStrength } };
+
+    return {
+        cpu: { region, type, str },
+        // gpu: { region: gpuRegion, type: gpuType, str: gpuStrength }
+    };
 }
 export type GroupInfo = { key: number; index: number; count: number; sum: number; avg: number };
 
@@ -62,9 +60,11 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
     // the goal of this computation is to show that we can compute a 2D histogram
     // on the gpu
     // step one - make up some fake data -
-    const cellTypes = [0, 1, 2, 3, 4];
+    const cellTypes = [0, 1, 2, 3, 5];
     const brainRegions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-    const { cpu, gpu } = makeFakeData(dev, nRows, cellTypes, brainRegions);
+    const { cpu } = makeFakeData(dev, nRows, cellTypes, brainRegions);
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+
     // step two - sort that data!
     const pipelines = {
         ...buildRadixPipelines(dev),
@@ -77,6 +77,14 @@ export function setupDemo(dev: GPUDevice, nRows: number) {
         const basic = new BasicBufferPool(dev);
         const sym = Symbol();
         const enc = new CmdEncoder(dev, basic, sym);
+
+        const gpuRegion = dev.createBuffer({ size: nRows * 4, usage });
+        const gpuType = dev.createBuffer({ size: nRows * 4, usage });
+        const gpuStrength = dev.createBuffer({ size: nRows * 4, usage });
+        dev.queue.writeBuffer(gpuRegion, 0, cpu.region);
+        dev.queue.writeBuffer(gpuType, 0, cpu.type);
+        dev.queue.writeBuffer(gpuStrength, 0, cpu.str);
+        const gpu = { region: gpuRegion, type: gpuType, str: gpuStrength };
         // let pass = enc.beginComputePass();
         // we know that we can sort by type with only 4 bits, because types go from 0..4 (5 distinct)
         // the sorts are in-place!

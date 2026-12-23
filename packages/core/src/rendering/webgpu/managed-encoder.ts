@@ -202,7 +202,7 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
         this.commands = [];
     }
     getBuffer(desc: GPUBufferDescriptor, initial?: 0 | ArrayBuffer): BufferHandle<T> | undefined {
-        const buffer = this.pool.request(desc);
+        const buffer = this.pool.request({ ...desc, usage: desc.usage | GPUBufferUsage.COPY_DST });
 
         let init: undefined | 'zero' | 'value' = undefined;
         if (initial !== undefined) {
@@ -269,16 +269,35 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
         }
         return handle;
     }
+    private preClearBuffers(enc: GPUCommandEncoder) {
+        // todo: remove this, it was for debugging - we should only consider this
+        // for zero-initialized buffers...
+        // for all the buffers, if they're initialized as 0
+        // emit a clearBuffer command for them
+        for (const [handle, buffer] of this.handles) {
+            if (handle.initializationRequired !== 'value') {
+                console.log('pre-clear buffer: ', buffer.label);
+                enc.clearBuffer(buffer);
+            }
+        }
+    }
     finishAndSubmit(): number {
         // interestingly - we could create the encoder here and now - lazy style?
         const enc = this.dev.createCommandEncoder();
+        this.preClearBuffers(enc);
         // commit our commands to an encoder - make them real!
         const workItems = this.commands.length;
         for (const C of this.commands) {
             switch (C.kind) {
                 case 'copyBufferToBuffer':
                     // todo null checks
-                    enc.copyBufferToBuffer(this.resolveBuffer(C.src)!, this.resolveBuffer(C.dst)!);
+                    enc.copyBufferToBuffer(
+                        this.resolveBuffer(C.src)!,
+                        C.srcOffset,
+                        this.resolveBuffer(C.dst)!,
+                        C.dstOffset,
+                        C.size
+                    );
                     break;
                 case 'clearBuffer':
                     enc.clearBuffer(this.resolveBuffer(C.dst)!, C.offset, C.size);
