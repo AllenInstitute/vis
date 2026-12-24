@@ -57,7 +57,7 @@ const code = /* wgsl */ `
           let gId = range.x + wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
           let wgCount = wgDim.x*wgDim.y*wgDim.z;
           // now the fun part:
-          let elem = select(0,input[gId],gId <=range.y);
+          let elem = select(0,input[gId],gId < range.y);
           let bits: u32 = (elem >> currentBit) & 0x3; // 0x3 == ...00011 , so 0 throug 4 in binary...
 
           var bit_prefix_sums = array<u32,4>(0,0,0,0); // this is the "4-way" part?
