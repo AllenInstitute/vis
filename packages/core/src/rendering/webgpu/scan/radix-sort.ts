@@ -115,7 +115,7 @@ const code = /* wgsl */ `
 
           // finally -
           if(gId < range.y){
-              local_prefix_sums[gId]= bit_prefix_sums[bits];
+              local_prefix_sums[gId-range.x]= bit_prefix_sums[bits];
           }
       }
 
@@ -136,12 +136,12 @@ const code = /* wgsl */ `
       }
       let k = input[gId];
       let v =input_values[gId];
-      let local_prefix = local_prefix_sums[gId];
+      let local_prefix = local_prefix_sums[gId-range.x];
 
       // where does it go?
       let bits = (k>>currentBit)&0x3;
       let pId = bits*wgCount + wgIndex;
-      let pos = block_sums[pId] + local_prefix;
+      let pos = range.x + block_sums[pId] + local_prefix;
 
       output_keys[pos]=k;
       output_values[pos]=v;
@@ -230,11 +230,10 @@ export function sortBy(
 ) {
     const { sortByKeys: keys, values, range } = data;
     const { dev, enc, pipelines } = gpu;
-    const elems = range.max - range.min;
-
-    // const elems = keys.size / 4;
-    const wgs = Math.ceil(elems / 32);
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
+    const span = range.max - range.min;
+    const elems = keys.size / 4;
+    const wgs = Math.ceil(span / 32);
+    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
 
     const sortRange = enc.getBuffer(
@@ -246,7 +245,7 @@ export function sortBy(
     // 4 4-byte elements per work-group!!
     const blockSums = enc.getBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
     const localPrefixSums = enc.getBuffer({
-        size: elems * 4,
+        size: span * 4,
         usage: STORAGE,
         label: 'local radix prefix sums',
     });
@@ -258,6 +257,8 @@ export function sortBy(
     if (!tmpKeys || !tmpVals || !blockSums || !localPrefixSums) {
         return;
     }
+    enc.enqueue({ kind: 'copyBufferToBuffer', src: keys, dst: tmpKeys, srcOffset: 0, dstOffset: 0, size: elems * 4 });
+    enc.enqueue({ kind: 'copyBufferToBuffer', src: values, dst: tmpVals, srcOffset: 0, dstOffset: 0, size: elems * 4 });
 
     const bg0L_reorder = pipelines.radixReorder.pipe.getBindGroupLayout(0);
     const bg0L = pipelines.radixBlocks.pipe.getBindGroupLayout(0);
@@ -355,7 +356,9 @@ export function sortBy(
         // now - prefix-sum-ify those block-sums!
         exclusiveSum(gpu, { buffer: blockSums, range: { min: 0, max: wgs * 4 } });
 
-        // the block-sums now tell each element where it belongs - put it there!
+        // because we use a double-buffer, the initial values in the tmpBuffers are zero,
+        // however, we are only sorting a range - so we do technically need to copy over the others...
+        // we could do that... a single time? would that work?
         enc.enqueue({
             kind: 'computePass',
             commands: [
