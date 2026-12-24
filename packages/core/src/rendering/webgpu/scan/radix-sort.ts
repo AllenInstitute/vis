@@ -1,7 +1,7 @@
 import * as wgh from 'webgpu-utils';
 import { exclusiveSum, type buildScanPipelines } from './prefix-sum';
 import { map } from 'lodash-es';
-import { type ManagedCommandEncoder, type ManagedBindGroup } from '../managed-encoder';
+import { type ManagedCommandEncoder, type ManagedBindGroup, type BufferHandle } from '../managed-encoder';
 // so to do the radix sort, this is the general pattern
 // 1. run the radix_sort shader - it builds local_prefix_sums and
 // block sums
@@ -33,8 +33,6 @@ const code = /* wgsl */ `
   @group(0) @binding(5)
   var<storage, read_write> output_values: array<u32>;
 
-  @group(0) @binding(6)
-  var<uniform> range: vec2u;
 
   @group(1) @binding(0)
   var<uniform> currentBit: u32;
@@ -54,17 +52,17 @@ const code = /* wgsl */ `
       ){
           let wgIndex = wgId.x;// + (wgId.y*wgDim.z); // todo - this would make much more sense if we just did flat values?
           let wId = wgIndex * WGSize;
-          let gId = range.x + wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
+          let gId = wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
           let wgCount = wgDim.x*wgDim.y*wgDim.z;
           // now the fun part:
-          let elem = select(0,input[gId],gId < range.y);
+          let elem = select(0,input[gId],gId < arrayLength(&input));
           let bits: u32 = (elem >> currentBit) & 0x3; // 0x3 == ...00011 , so 0 throug 4 in binary...
 
           var bit_prefix_sums = array<u32,4>(0,0,0,0); // this is the "4-way" part?
 
           var FinalThread: u32 = 0xffffffff;
           if(wgIndex < wgCount){
-              FinalThread = min(WGSize,min(range.y,arrayLength(&input))-wId)-1;
+              FinalThread = min(WGSize,arrayLength(&input)-wId)-1;
           }
 
           let TPW:u32 = WGSize+ 1;
@@ -114,8 +112,8 @@ const code = /* wgsl */ `
           }
 
           // finally -
-          if(gId < range.y){
-              local_prefix_sums[gId-range.x]= bit_prefix_sums[bits];
+          if(gId < arrayLength(&input)){
+              local_prefix_sums[gId]= bit_prefix_sums[bits];
           }
       }
 
@@ -129,19 +127,19 @@ const code = /* wgsl */ `
       ){
       let wgIndex = wgId.x;// + (wgId.y*wgDim.z); // todo - this would make much more sense if we just did flat values?
       let wId = wgIndex * WGSize;
-      let gId = range.x + wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
+      let gId = wId+lId; // our workgroup index * wgSize + local id ==> global id - which is a builtin, if we want it...
       let wgCount = wgDim.x*wgDim.y*wgDim.z;
-      if(gId >= range.y){
+      if(gId >=arrayLength(&input)){
           return;
       }
       let k = input[gId];
       let v =input_values[gId];
-      let local_prefix = local_prefix_sums[gId-range.x];
+      let local_prefix = local_prefix_sums[gId];
 
       // where does it go?
       let bits = (k>>currentBit)&0x3;
       let pId = bits*wgCount + wgIndex;
-      let pos = range.x + block_sums[pId] + local_prefix;
+      let pos = block_sums[pId] + local_prefix;
 
       output_keys[pos]=k;
       output_values[pos]=v;
@@ -207,45 +205,32 @@ type DoubleBuffer<T extends symbol> = {
     A: { radix: ManagedBindGroup<T>; reOrder: ManagedBindGroup<T> };
     B: { radix: ManagedBindGroup<T>; reOrder: ManagedBindGroup<T> };
 };
-/**
- * sorts both data.sortByKeys and data.values by the values in sortByKeys, ascending, in-place
- *
- * @param enc a managed command encoder, which provides temporary memory allocation, and command encoding (of course)
- * @param range the first and last (exclusive) index of the region of the data to be sorted
- * @param bitCount the number of bits needed to encode the values in sortByKeys - using a lower number than needed will result in incorrect results.
- * @param sortByKeys the "keys" by which to sort
- * @param values an array of values, each associated with a key - sorted according to their associated key
- */
-export function sortBy(
+
+function fullSortBy<T extends symbol>(
     gpu: {
         dev: GPUDevice;
-        enc: ManagedCommandEncoder<symbol>;
+        enc: ManagedCommandEncoder<T>;
         pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
     },
-    data: { sortByKeys: GPUBuffer; values: GPUBuffer; range: { min: number; max: number } },
+    data: { sortByKeys: GPUBuffer | BufferHandle<T>; values: GPUBuffer | BufferHandle<T>; arrayLengthLimit: number },
     // pass the smallest number of bits that you *KNOW* the values in the keys fit within
     // note that this has nothing to do with how the keys are PACKED, which must always be in 32bit values
     // it simply controls how early to stop the radix-ing process
     bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
 ) {
-    const { sortByKeys: keys, values, range } = data;
+    const { sortByKeys: keys, values } = data;
     const { dev, enc, pipelines } = gpu;
-    const span = range.max - range.min;
-    const elems = keys.size / 4;
-    const wgs = Math.ceil(span / 32);
+    const elems = data.arrayLengthLimit;
+
+    const wgs = Math.ceil(elems / 32);
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
-
-    const sortRange = enc.getBuffer(
-        { size: 8, usage: U, label: `uniform sort range` },
-        new Uint32Array([range.min, range.max]).buffer
-    )!;
 
     // intermediate results memory //
     // 4 4-byte elements per work-group!!
     const blockSums = enc.getBuffer({ size: wgs * 4 * 4, usage: STORAGE, label: 'radix block sums' });
     const localPrefixSums = enc.getBuffer({
-        size: span * 4,
+        size: elems * 4,
         usage: STORAGE,
         label: 'local radix prefix sums',
     });
@@ -267,29 +252,29 @@ export function sortBy(
     // we use a double-buffer to swap between even/odd pairs of buffer bindings
     // and because there are two passes (radix block sums and reordering) and their bindings are incompatible
     // we make this big looking mess:
-    const dblBuffer: DoubleBuffer<symbol> = {
+    const dblBuffer: DoubleBuffer<T> = {
         A: {
             radix: enc.createBindGroup({
                 layout: bg0L,
                 label: 'radix sort bindings',
                 entries: [
-                    { binding: 0, resource: keys },
+                    { binding: 0, resource: { buffer: keys, size: elems * 4 } },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
-                    { binding: 6, resource: sortRange },
+                    // { binding: 6, resource: sortRange },
                 ],
             }),
             reOrder: enc.createBindGroup({
                 layout: bg0L_reorder,
                 label: 'radix sort bindings',
                 entries: [
-                    { binding: 0, resource: keys },
+                    { binding: 0, resource: { buffer: keys, size: elems * 4 } },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
                     { binding: 3, resource: tmpKeys },
-                    { binding: 4, resource: values },
-                    { binding: 5, resource: tmpVals },
-                    { binding: 6, resource: sortRange },
+                    { binding: 4, resource: { buffer: values, size: elems * 4 } },
+                    { binding: 5, resource: { buffer: tmpVals, size: elems * 4 } },
+                    // { binding: 6, resource: sortRange },
                 ],
             }),
         },
@@ -299,23 +284,23 @@ export function sortBy(
                 layout: bg0L,
                 label: 'radix sort bindings',
                 entries: [
-                    { binding: 0, resource: tmpKeys },
+                    { binding: 0, resource: { buffer: tmpKeys, size: elems * 4 } },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
-                    { binding: 6, resource: sortRange },
+                    // { binding: 6, resource: sortRange },
                 ],
             }),
             reOrder: enc.createBindGroup({
                 layout: bg0L_reorder,
                 label: 'radix sort bindings',
                 entries: [
-                    { binding: 0, resource: tmpKeys },
+                    { binding: 0, resource: { buffer: tmpKeys, size: elems * 4 } },
                     { binding: 1, resource: localPrefixSums },
                     { binding: 2, resource: blockSums },
                     { binding: 3, resource: keys },
-                    { binding: 4, resource: tmpVals },
-                    { binding: 5, resource: values },
-                    { binding: 6, resource: sortRange },
+                    { binding: 4, resource: { buffer: tmpVals, size: elems * 4 } },
+                    { binding: 5, resource: { buffer: values, size: elems * 4 } },
+                    // { binding: 6, resource: sortRange },
                 ],
             }),
         },
@@ -369,5 +354,79 @@ export function sortBy(
             ],
         });
         swap();
+    }
+}
+
+/**
+ * sorts both data.sortByKeys and data.values by the values in sortByKeys, ascending, in-place
+ *
+ * @param enc a managed command encoder, which provides temporary memory allocation, and command encoding (of course)
+ * @param range the first and last (exclusive) index of the region of the data to be sorted
+ * @param bitCount the number of bits needed to encode the values in sortByKeys - using a lower number than needed will result in incorrect results.
+ * @param sortByKeys the "keys" by which to sort
+ * @param values an array of values, each associated with a key - sorted according to their associated key
+ */
+export function sortBy<T extends symbol>(
+    gpu: {
+        dev: GPUDevice;
+        enc: ManagedCommandEncoder<T>;
+        pipelines: ReturnType<typeof buildRadixPipelines> & ReturnType<typeof buildScanPipelines>;
+    },
+    data: {
+        sortByKeys: GPUBuffer | BufferHandle<T>;
+        values: GPUBuffer | BufferHandle<T>;
+        range: { min: number; max: number };
+    },
+    // pass the smallest number of bits that you *KNOW* the values in the keys fit within
+    // note that this has nothing to do with how the keys are PACKED, which must always be in 32bit values
+    // it simply controls how early to stop the radix-ing process
+    bitCount: 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32
+) {
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+    const { enc } = gpu;
+    const { range } = data;
+    const span = range.max - range.min;
+    const len = data.sortByKeys.size / 4;
+    if (range.min === 0 && range.max === len) {
+        // sort the whole thing in place
+        fullSortBy(gpu, { ...data, arrayLengthLimit: len }, bitCount);
+    } else {
+        // copy requested range into correctly sized buffer... hmmm
+        const tmpKeys = enc.getBuffer({ size: span * 4, usage })!;
+        const tmpVals = enc.getBuffer({ size: span * 4, usage })!;
+        enc.enqueue({
+            kind: 'copyBufferToBuffer',
+            src: data.sortByKeys,
+            dst: tmpKeys,
+            dstOffset: 0,
+            size: span * 4,
+            srcOffset: range.min * 4,
+        });
+        enc.enqueue({
+            kind: 'copyBufferToBuffer',
+            src: data.values,
+            dst: tmpVals,
+            dstOffset: 0,
+            size: span * 4,
+            srcOffset: range.min * 4,
+        });
+        fullSortBy(gpu, { sortByKeys: tmpKeys, values: tmpVals, arrayLengthLimit: span }, bitCount);
+        // copy back...
+        enc.enqueue({
+            kind: 'copyBufferToBuffer',
+            dst: data.sortByKeys,
+            src: tmpKeys,
+            dstOffset: range.min * 4,
+            size: span * 4,
+            srcOffset: 0,
+        });
+        enc.enqueue({
+            kind: 'copyBufferToBuffer',
+            dst: data.values,
+            src: tmpVals,
+            dstOffset: range.min * 4,
+            size: span * 4,
+            srcOffset: 0,
+        });
     }
 }

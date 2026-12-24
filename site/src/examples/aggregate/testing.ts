@@ -121,9 +121,9 @@ export async function runTestSuite() {
         range: { min: 16, max: 32 },
     });
     await doTest(device, pipelines, 'full range, non-workgroup-divisible # of rows', {
-        nRows: 32 * 4 + 16,
+        nRows: 32 * 4 - 3,
         numDistinctValues: 12,
-        range: { min: 0, max: 32 * 4 + 16 },
+        range: { min: 0, max: 32 * 4 - 3 },
     });
     await doTest(device, pipelines, 'weird range, non-workgroup-divisible # of rows', {
         nRows: 32 * 4 + 16,

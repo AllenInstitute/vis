@@ -140,12 +140,12 @@ function isManagedBindGroup<T extends symbol>(b: any, symbol: T): b is ManagedBi
         b.__TAG === symbol
     );
 }
-
+type MBGResource<T extends symbol> = GPUBindingResource | BufferHandle<T> | { buffer: BufferHandle<T>; size: number };
 export type ManagedBindGroup<T extends symbol> = Readonly<{
     __brand: 'managedBindGroup';
     __TAG: T;
     layout: GPUBindGroupLayout;
-    entries: ReadonlyArray<Readonly<{ binding: GPUIndex32; resource: GPUBindingResource | BufferHandle<T> }>>;
+    entries: ReadonlyArray<Readonly<{ binding: GPUIndex32; resource: MBGResource<T> }>>;
 }>;
 
 export interface ManagedCommandEncoder<T extends symbol> {
@@ -231,17 +231,30 @@ export class CmdEncoder<T extends symbol> implements ManagedCommandEncoder<T> {
     }
     private resolveBGE(bge: {
         binding: GPUIndex32;
-        resource: GPUBindingResource | BufferHandle<T>;
+        resource: GPUBindingResource | BufferHandle<T> | { buffer: BufferHandle<T> };
     }): GPUBindGroupEntry {
         if (isBufferHandle<T>(bge.resource, this.TAG)) {
             return { binding: bge.binding, resource: this.resolveBuffer(bge.resource)! };
+        } else if (
+            'buffer' in bge.resource &&
+            'size' in bge.resource &&
+            isBufferHandle<T>(bge.resource.buffer, this.TAG)
+        ) {
+            // this is a buffer handle, but with its size to be overridden at bind time...
+            // return a "GPUBufferBinding"
+            const buf = this.resolveBuffer(bge.resource.buffer)!;
+            const overrideSize: GPUBufferBinding = { buffer: buf, size: Math.min(bge.resource.size, buf.size) };
+            return { binding: bge.binding, resource: overrideSize };
         }
         return bge as GPUBindGroupEntry;
     }
     createBindGroup(desc: {
         layout: GPUBindGroupLayout;
         label?: string;
-        entries: readonly { binding: GPUIndex32; resource: BufferHandle<T> | GPUBindingResource }[];
+        entries: readonly {
+            binding: GPUIndex32;
+            resource: BufferHandle<T> | GPUBindingResource | { buffer: BufferHandle<T>; size: number };
+        }[];
     }): ManagedBindGroup<T> {
         const { layout, entries } = desc;
         // real bind groups are cheap... but they are not free
