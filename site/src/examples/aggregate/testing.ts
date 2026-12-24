@@ -13,6 +13,7 @@ import {
     buildScanPipelines,
     buildSumPipeline,
     buildRunStartPipeline,
+    exclusiveSum,
 } from '@alleninstitute/vis-core';
 import { keys } from 'lodash-es';
 import sortBy from 'lodash-es/sortBy';
@@ -38,8 +39,17 @@ function makeTestData(nRows: number, numDistinct: number) {
 }
 
 function makeExpectedValues(data: ReturnType<typeof makeTestData>, nRows: number, range: { min: number; max: number }) {
-    // get the range out of the thing
-
+    // do the prefixSum of the range... but copy the data out because it mutates in place...
+    const prefixSum = new Uint32Array(nRows);
+    let ex = 0;
+    for (let i = 0; i < nRows; i++) {
+        if (i >= range.min && i < range.max) {
+            prefixSum[i] = ex;
+            ex += data.ints[i];
+        } else {
+            prefixSum[i] = data.ints[i];
+        }
+    }
     const sortMe = data.objects.slice(range.min, range.max);
     const sorted = sortBy(sortMe, 'int');
     // now return the sorted data and the unsorted data - as buffers
@@ -62,7 +72,7 @@ function makeExpectedValues(data: ReturnType<typeof makeTestData>, nRows: number
     }
     // find the first indexes of the sorted (and only the sorted) values
 
-    return { ints, floats, firstIndexes, total };
+    return { prefixSum, ints, floats, firstIndexes, total };
 }
 function buildPipelines(dev: GPUDevice) {
     const computeSum = buildSumPipeline(dev, 'f32');
@@ -152,6 +162,11 @@ function checkResults(
     expected: ReturnType<typeof makeExpectedValues>,
     results: Awaited<ReturnType<typeof runGPUWork>>
 ) {
+    for (let i = 0; i < nRows; i++) {
+        if (expected.prefixSum[i] !== results.pfx[i]) {
+            return { msg: 'failure - non-identical ranged prefix sum', status: 'fail' } as const;
+        }
+    }
     // ints and floats must be identical
     const deltas = new Float32Array(nRows);
     for (let i = 0; i < nRows; i++) {
@@ -216,6 +231,10 @@ async function runGPUWork(
         size: nRows * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
+    const gpuPrefix = dev.createBuffer({
+        size: nRows * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
     const gpuFloats = dev.createBuffer({
         size: nRows * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
@@ -223,6 +242,10 @@ async function runGPUWork(
 
     // readers
     const intsReader = dev.createBuffer({ size: nRows * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const prefixReader = dev.createBuffer({
+        size: nRows * 4,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
     const floatsReader = dev.createBuffer({
         size: nRows * 4,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -239,11 +262,20 @@ async function runGPUWork(
     const gpuSumReader = dev.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     // initial upload //
     dev.queue.writeBuffer(gpuInts, 0, data.ints);
+    dev.queue.writeBuffer(gpuPrefix, 0, data.ints);
     dev.queue.writeBuffer(gpuFloats, 0, data.floats);
 
     // run the GPU work //
     const enc = new CmdEncoder(dev, pool, Symbol());
-
+    exclusiveSum({ dev, enc, pipelines }, { buffer: gpuPrefix, range });
+    enc.enqueue({
+        kind: 'copyBufferToBuffer',
+        dst: prefixReader,
+        src: gpuPrefix,
+        dstOffset: 0,
+        srcOffset: 0,
+        size: nRows * 4,
+    });
     gpuSortBy({ dev, enc, pipelines }, { sortByKeys: gpuInts, values: gpuFloats, range }, SORT_BITS);
     // copy out the sorted data now:
     enc.enqueue({
@@ -285,19 +317,22 @@ async function runGPUWork(
         indexReader.mapAsync(GPUMapMode.READ),
         floatsReader.mapAsync(GPUMapMode.READ),
         intsReader.mapAsync(GPUMapMode.READ),
+        prefixReader.mapAsync(GPUMapMode.READ),
     ]);
     const total = new Float32Array(1);
     const indexes = new Uint32Array(NUM_DISTINCT * 2);
     const ints = new Uint32Array(nRows);
+    const pfx = new Uint32Array(nRows);
     const floats = new Float32Array(nRows);
     // const [t,ind,is,fs]=[gpuSumReader.getMappedRange(),indexReader.getMappedRange()]
     total.set(new Float32Array(gpuSumReader.getMappedRange()));
     indexes.set(new Uint32Array(indexReader.getMappedRange()));
     ints.set(new Uint32Array(intsReader.getMappedRange()));
+    pfx.set(new Uint32Array(prefixReader.getMappedRange()));
     floats.set(new Float32Array(floatsReader.getMappedRange()));
     gpuSumReader.unmap();
     indexReader.unmap();
     intsReader.unmap();
     floatsReader.unmap();
-    return { total, indexes, floats, ints };
+    return { total, indexes, floats, ints, pfx };
 }
