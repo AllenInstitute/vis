@@ -24,7 +24,7 @@
         "changelog": "pnpm -r run changelog"
     },
     "devDependencies": {
-        "oxfmt": "0.80.0",
+        "oxfmt": "0.84.0",
         "@astrojs/compiler-rs": "0.5.3",
         "oxlint": "1.99.0",
         "@parcel/packager-ts": "2.16.4",
