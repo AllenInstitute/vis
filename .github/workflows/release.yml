@@ -14,6 +14,9 @@ on:
                     - omezarr
                     - scatterbrain
 
+permissions:
+    contents: read
+
 jobs:
     release:
         name: Bump version, update changelog, tag, and push
@@ -22,6 +25,7 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  persist-credentials: false
                   ref: ${{ github.event.repository.default_branch }}
                   ssh-key: ${{ secrets.SERVICE_ACCOUNT_SSH_KEY }}
                   fetch-depth: 0
@@ -90,6 +94,14 @@ jobs:
               run: git tag -a "${{ env.BUMPED_TAG }}" -m "${{ env.BUMPED_TAG }}"
 
             - name: Push
+              # The checkout doesn't persist the deploy key, so it's loaded only for the push.
+              env:
+                  SSH_KEY: ${{ secrets.SERVICE_ACCOUNT_SSH_KEY }}
               run: |
+                  eval "$(ssh-agent -s)" > /dev/null
+                  trap 'ssh-agent -k > /dev/null' EXIT
+                  ssh-add - <<< "$SSH_KEY"
+                  echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/github_known_hosts"
+                  export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$RUNNER_TEMP/github_known_hosts -o StrictHostKeyChecking=yes"
                   git push
                   git push origin tag "${{ env.BUMPED_TAG }}"
