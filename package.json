@@ -35,7 +35,7 @@
         "lefthook": "2.3.3",
         "parcel": "2.16.4",
         "process": "0.11.10",
-        "typescript": "6.0.3",
+        "typescript": "7.1.2",
         "vitest": "4.1.1"
     }
 }
